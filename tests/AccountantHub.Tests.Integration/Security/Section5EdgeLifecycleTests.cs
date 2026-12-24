@@ -88,7 +88,7 @@ public sealed class Section5EdgeLifecycleTests(Pg17TestFixture fx)
         {
             PostgresException ex = await Assert.ThrowsAsync<PostgresException>(async () =>
             {
-                await using NpgsqlCommand tr = new($"TRUNCATE TABLE {tbl}", su);
+                await using NpgsqlCommand tr = new($"TRUNCATE TABLE {tbl} CASCADE", su);
                 await tr.ExecuteNonQueryAsync();
             });
             Assert.Equal("42501", ex.SqlState);

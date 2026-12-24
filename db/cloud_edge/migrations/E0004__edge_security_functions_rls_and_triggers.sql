@@ -2100,6 +2100,15 @@ CREATE POLICY p_e2_secdef_sel_sync ON edge_identity.portal_user_credentials
     USING (workspace_id = edge_security.mtls_verified_workspace_id());
 
 -- E3 explicit AS PERMISSIVE policies for edge_security_definer (ALL 3 paths: AUTH_ATTEMPT, PORTAL, SYNC)
+CREATE POLICY p_e3_secdef_sel_auth ON edge_identity.portal_sessions
+    AS PERMISSIVE FOR SELECT TO edge_security_definer
+    USING (workspace_id = edge_security.verified_auth_attempt_workspace_id());
+CREATE POLICY p_e3_secdef_sel_portal ON edge_identity.portal_sessions
+    AS PERMISSIVE FOR SELECT TO edge_security_definer
+    USING (workspace_id = edge_security.verified_portal_workspace_id());
+CREATE POLICY p_e3_secdef_sel_sync ON edge_identity.portal_sessions
+    AS PERMISSIVE FOR SELECT TO edge_security_definer
+    USING (workspace_id = edge_security.mtls_verified_workspace_id());
 CREATE POLICY p_e3_secdef_ins_auth ON edge_identity.portal_sessions
     AS PERMISSIVE FOR INSERT TO edge_security_definer
     WITH CHECK (workspace_id = edge_security.verified_auth_attempt_workspace_id());

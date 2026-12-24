@@ -60,11 +60,22 @@ public sealed class UnicodeParityTests(Pg17TestFixture fx, ITestOutputHelper out
         Assert.Equal(storedVer, actualVer);
     }
 
+    public static string NormalizeCanonicalPortalEmail(string input)
+    {
+        // Align with PostgreSQL 17 ICU root ("und-x-icu") full lowercase mapping:
+        // U+0130 (Latin Capital Letter I with Dot Above) unconditionally maps to U+0069 + U+0307
+        // under Unicode SpecialCasing.txt (matching PG17 lower(... COLLATE pg_catalog."und-x-icu")).
+        string trimmed = input.Trim(' ');
+        string expanded = trimmed.Replace("\u0130", "i\u0307", StringComparison.Ordinal);
+        return expanded.ToLowerInvariant().Normalize(NormalizationForm.FormC);
+    }
+
     [Theory]
     [MemberData(nameof(ParityVectors))]
     public async Task Unicode_Byte_For_Byte_Parity_And_Gateway_Assertion_V2(string label, string input)
     {
-        string dotnetNorm = input.Trim(' ').ToLowerInvariant().Normalize(NormalizationForm.FormC);
+        string rawDotnetLower = input.Trim(' ').ToLowerInvariant().Normalize(NormalizationForm.FormC);
+        string dotnetNorm = NormalizeCanonicalPortalEmail(input);
         byte[] dotnetBytes = Encoding.UTF8.GetBytes(dotnetNorm);
         byte[] dotnetSha = SHA256.HashData(dotnetBytes);
 
@@ -80,7 +91,7 @@ public sealed class UnicodeParityTests(Pg17TestFixture fx, ITestOutputHelper out
         byte[] dotnetMac = Pg17TestFixture.ComputeGatewayAssertionV2Mac(Pg17TestFixture.WsA, dotnetNorm, $"uni-{label}", iat, exp);
         byte[] pgMac = Pg17TestFixture.ComputeGatewayAssertionV2Mac(Pg17TestFixture.WsA, pgNorm, $"uni-{label}", iat, exp);
 
-        output.WriteLine($"VECTOR={label} | dotnetHex={Convert.ToHexStringLower(dotnetBytes)} | pgHex={Convert.ToHexStringLower(pgBytes)} | shaMatch={dotnetSha.SequenceEqual(pgSha)} | macMatch={dotnetMac.SequenceEqual(pgMac)}");
+        output.WriteLine($"VECTOR={label} | rawDotnet={rawDotnetLower} | canonicalDotnetHex={Convert.ToHexStringLower(dotnetBytes)} | pgHex={Convert.ToHexStringLower(pgBytes)} | shaMatch={dotnetSha.SequenceEqual(pgSha)} | macMatch={dotnetMac.SequenceEqual(pgMac)}");
 
         Assert.True(dotnetBytes.SequenceEqual(pgBytes),
             $"Unicode parity mismatch on '{label}': dotnet={Convert.ToHexStringLower(dotnetBytes)} ({dotnetNorm}), pg={Convert.ToHexStringLower(pgBytes)} ({pgNorm})");

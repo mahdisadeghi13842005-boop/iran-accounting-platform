@@ -812,11 +812,13 @@ jobs:
           echo "=== pgBackRest backup info ==="
           docker exec -u postgres ah-b04-primary pgbackrest --stanza=cloud_edge info
 
-          # Inspect backup_label & tablespace_map evidence
-          echo "=== Verify backup_label in pg_backup_start/stop manifest ==="
-          docker exec -e PGPASSWORD="$BKP_PW" ah-b04-primary psql -h 127.0.0.1 -U edge_backup_db -d cloud_edge_db -tAc "SELECT pg_backup_start('b04_manifest_check', true);"
-          docker exec -e PGPASSWORD="$BKP_PW" ah-b04-primary psql -h 127.0.0.1 -U edge_backup_db -d cloud_edge_db -tAc "SELECT labelfile FROM pg_backup_stop(false);"
-          docker exec -e PGPASSWORD="$BKP_PW" ah-b04-primary psql -h 127.0.0.1 -U edge_backup_db -d cloud_edge_db -tAc "SELECT pg_switch_wal();"
+          # Inspect backup_label & tablespace_map in a SINGLE persistent psql session (required on PG15+)
+          echo "=== Verify backup_label and tablespace_map in pg_backup_start/stop manifest ==="
+          docker exec -i -e PGPASSWORD="$BKP_PW" ah-b04-primary psql -h 127.0.0.1 -U edge_backup_db -d cloud_edge_db -v ON_ERROR_STOP=1 << 'SQL'
+          SELECT pg_backup_start('b04_manifest_check', true) AS backup_start_lsn;
+          SELECT labelfile, spcmapfile FROM pg_backup_stop(false);
+          SELECT pg_switch_wal() AS post_manifest_switch_lsn;
+          SQL
           sleep 2
 
           # === ISOLATED PITR RESTORE INTO SECOND SANDBOX CONTAINER ===

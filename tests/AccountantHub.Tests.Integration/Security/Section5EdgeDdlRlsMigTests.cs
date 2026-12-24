@@ -67,7 +67,7 @@ public sealed class Section5EdgeDdlRlsMigTests(Pg17TestFixture fx)
         await using (NpgsqlCommand pf = new("""
             SELECT pg_catalog.getdatabaseencoding(),
                    c.collname,
-                   c.collprovider,
+                   c.collprovider::text,
                    c.colllocale,
                    c.collencoding
             FROM pg_catalog.pg_collation c
@@ -285,15 +285,16 @@ public sealed class Section5EdgeDdlRlsMigTests(Pg17TestFixture fx)
             Assert.Equal(Pg17TestFixture.WsA, (Guid)(await ver.ExecuteScalarAsync())!);
         }
 
-        // Cross-workspace projection upsert cannot overwrite WsB rows; lease only returns WsA rows
-        await using (NpgsqlCommand up = new("SELECT edge_projection.upsert_projection_snapshot(@id, @c, @fy, 'KPI_SUMMARY', NULL, NULL, 'wsA kpi', '{}'::jsonb, 100)", conn))
+        // Cross-workspace projection upsert targeting WsB's row ID MUST be blocked by FORCE RLS (42501)
+        PostgresException rlsEx = await Assert.ThrowsAsync<PostgresException>(async () =>
         {
+            await using NpgsqlCommand up = new("SELECT edge_projection.upsert_projection_snapshot(@id, @c, @fy, 'KPI_SUMMARY', NULL, NULL, 'wsA kpi', '{}'::jsonb, 100)", conn);
             up.Parameters.AddWithValue("id", Pg17TestFixture.EdgeProjB1ReportRun);
             up.Parameters.AddWithValue("c", Pg17TestFixture.CompB1);
             up.Parameters.AddWithValue("fy", Pg17TestFixture.FyA1_1404);
-            // ON CONFLICT (id) WHERE workspace_id = WsA -> does NOT touch WsB row!
             await up.ExecuteNonQueryAsync();
-        }
+        });
+        Assert.Equal("42501", rlsEx.SqlState);
 
         await using NpgsqlConnection su = await fx.OpenEdgeSuperuserAsync();
         await using (NpgsqlCommand chk = new("SELECT workspace_id, title_fa FROM edge_projection.read_only_projection_snapshots WHERE id = @id", su))
