@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="AccountantHub.PoC.WpfGrid/AccountantHub.PoC.WpfGrid.csproj" />
+  <Project Path="AccountantHub.PoC.PdfEngines/AccountantHub.PoC.PdfEngines.csproj" />
+</Solution>

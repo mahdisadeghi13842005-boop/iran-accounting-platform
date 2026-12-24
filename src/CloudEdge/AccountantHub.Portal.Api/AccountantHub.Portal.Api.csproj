@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup>
+    <RootNamespace>AccountantHub.Portal.Api</RootNamespace>
+    <AssemblyName>AccountantHub.Portal.Api</AssemblyName>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\Shared\AccountantHub.Contracts\AccountantHub.Contracts.csproj" />
+  </ItemGroup>
+</Project>

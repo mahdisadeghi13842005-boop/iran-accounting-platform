@@ -1,0 +1,6 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>AccountantHub.Contracts</RootNamespace>
+    <AssemblyName>AccountantHub.Contracts</AssemblyName>
+  </PropertyGroup>
+</Project>

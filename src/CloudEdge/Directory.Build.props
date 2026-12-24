@@ -1,0 +1,9 @@
+<Project>
+  <!-- Explicit import of root Directory.Build.props so all global MSBuild settings propagate to CloudEdge projects -->
+  <Import Project="$([MSBuild]::GetPathOfFileAbove('Directory.Build.props', '$(MSBuildThisFileDirectory)../'))" />
+
+  <PropertyGroup>
+    <AccountantHubDeploymentRealm>CloudEdge</AccountantHubDeploymentRealm>
+    <AccountantHubCloudEdgePropsImported>true</AccountantHubCloudEdgePropsImported>
+  </PropertyGroup>
+</Project>

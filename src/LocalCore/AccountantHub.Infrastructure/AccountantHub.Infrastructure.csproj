@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>AccountantHub.Infrastructure</RootNamespace>
+    <AssemblyName>AccountantHub.Infrastructure</AssemblyName>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\AccountantHub.Application\AccountantHub.Application.csproj" />
+    <ProjectReference Include="..\AccountantHub.Reporting\AccountantHub.Reporting.csproj" />
+    <ProjectReference Include="..\..\Shared\AccountantHub.Contracts\AccountantHub.Contracts.csproj" />
+  </ItemGroup>
+</Project>

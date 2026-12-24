@@ -1,0 +1,31 @@
+{
+  "schemaVersion": "0.4.1-R1",
+  "domainModules": {
+    "Common": [],
+    "IdentityAccess": ["Common"],
+    "Audit": ["Common"],
+    "FiscalCalendar": ["Common"],
+    "ChartOfAccounts": ["Common"],
+    "Governance": ["Common", "IdentityAccess"],
+    "AnalyticalDimensions": ["Common", "ChartOfAccounts"],
+    "PracticeAndStaging": ["Common", "IdentityAccess", "FiscalCalendar"],
+    "TaxAndCurrency": ["Common", "FiscalCalendar", "Governance"],
+    "CashflowEngine": ["Common", "FiscalCalendar", "ChartOfAccounts", "AnalyticalDimensions", "TaxAndCurrency", "Governance"],
+    "LedgerAndPosting": ["Common", "FiscalCalendar", "ChartOfAccounts", "AnalyticalDimensions", "Governance", "TaxAndCurrency", "CashflowEngine"],
+    "YearEndClosing": ["Common", "FiscalCalendar", "ChartOfAccounts", "AnalyticalDimensions", "Governance", "TaxAndCurrency"]
+  },
+  "applicationModules": {
+    "Common": [],
+    "IdentityAccess": ["Common"],
+    "Audit": ["Common"],
+    "FiscalCalendar": ["Common", "Audit"],
+    "ChartOfAccounts": ["Common", "Audit"],
+    "Governance": ["Common", "IdentityAccess", "Audit"],
+    "AnalyticalDimensions": ["Common", "ChartOfAccounts", "Audit"],
+    "TaxAndCurrency": ["Common", "FiscalCalendar", "Governance", "Audit"],
+    "CashflowEngine": ["Common", "FiscalCalendar", "ChartOfAccounts", "AnalyticalDimensions", "TaxAndCurrency", "Governance", "Audit"],
+    "LedgerAndPosting": ["Common", "FiscalCalendar", "ChartOfAccounts", "AnalyticalDimensions", "Governance", "TaxAndCurrency", "CashflowEngine", "Audit"],
+    "PracticeAndStaging": ["Common", "IdentityAccess", "FiscalCalendar", "LedgerAndPosting", "Audit"],
+    "YearEndClosing": ["Common", "FiscalCalendar", "ChartOfAccounts", "AnalyticalDimensions", "Governance", "TaxAndCurrency", "LedgerAndPosting", "Audit"]
+  }
+}

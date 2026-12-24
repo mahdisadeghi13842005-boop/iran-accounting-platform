@@ -1,0 +1,13 @@
+<Window x:Class="AccountantHub.Desktop.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Accountant Hub"
+        FlowDirection="RightToLeft"
+        Height="450"
+        Width="800">
+  <Grid>
+    <TextBlock Text="Accountant Hub Desktop — WP 4.1 Skeleton"
+               HorizontalAlignment="Center"
+               VerticalAlignment="Center" />
+  </Grid>
+</Window>

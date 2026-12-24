@@ -1,0 +1,18 @@
+<Project>
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <LangVersion>14.0</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <AnalysisLevel>latest</AnalysisLevel>
+    <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
+    <Deterministic>true</Deterministic>
+    <ContinuousIntegrationBuild Condition="'$(CI)' == 'true'">true</ContinuousIntegrationBuild>
+    <Authors>Accountant Hub Engineering</Authors>
+    <Company>Accountant Hub</Company>
+    <Product>Accountant Hub</Product>
+    <VersionPrefix>0.4.1</VersionPrefix>
+    <AccountantHubRootPropsImported>true</AccountantHubRootPropsImported>
+  </PropertyGroup>
+</Project>

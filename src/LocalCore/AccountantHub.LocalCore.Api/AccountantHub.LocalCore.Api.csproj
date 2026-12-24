@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup>
+    <RootNamespace>AccountantHub.LocalCore.Api</RootNamespace>
+    <AssemblyName>AccountantHub.LocalCore.Api</AssemblyName>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\AccountantHub.Application\AccountantHub.Application.csproj" />
+    <ProjectReference Include="..\AccountantHub.Infrastructure\AccountantHub.Infrastructure.csproj" />
+    <ProjectReference Include="..\AccountantHub.Reporting\AccountantHub.Reporting.csproj" />
+    <ProjectReference Include="..\..\Shared\AccountantHub.Contracts\AccountantHub.Contracts.csproj" />
+  </ItemGroup>
+</Project>

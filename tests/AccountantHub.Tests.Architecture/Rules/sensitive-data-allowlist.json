@@ -1,0 +1,5 @@
+{
+  "schemaVersion": "0.4.1-R1",
+  "description": "Explicitly approved sensitive PII fields permitted in Contracts.Sync or Contracts.CloudEdge DTOs. Presence requires [ClassifiedDataField] and security ADR sign-off.",
+  "allowedEdgeSensitiveFields": []
+}

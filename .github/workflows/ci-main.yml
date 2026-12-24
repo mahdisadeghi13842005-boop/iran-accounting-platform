@@ -1,0 +1,135 @@
+name: CI Main — Build, Architecture Gate & Guard Self-Verification (WP 4.1)
+
+on:
+  push:
+    branches: [ main, develop ]
+  pull_request:
+    branches: [ main, develop ]
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+  DOTNET_NOLOGO: "true"
+  CI: "true"
+
+jobs:
+  scripts-integrity-check:
+    name: Verification Scripts Syntax Check (Bash + Python)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate Bash script syntax
+        run: bash -n scripts/run-wp4-1-verification.sh
+
+      - name: Validate Python helper syntax
+        run: python3 -m py_compile scripts/wp4_1_guard_mutations.py
+
+  dotnet-build-and-architecture-gate:
+    name: .NET 10 Build + Architecture Guards (ARCH-01..11) + Unit Tests
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 10 SDK (locked by global.json)
+        uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+
+      - name: Restore AccountantHub.slnx
+        run: dotnet restore AccountantHub.slnx
+
+      - name: Build AccountantHub.slnx (Release, TreatWarningsAsErrors=true)
+        run: dotnet build AccountantHub.slnx --configuration Release --no-restore
+
+      - name: Run Mandatory Architecture Guards (ARCH-01 through ARCH-11)
+        run: >
+          dotnet test tests/AccountantHub.Tests.Architecture/AccountantHub.Tests.Architecture.csproj
+          --configuration Release
+          --no-build
+          --verbosity normal
+          --logger "trx;LogFileName=architecture-guards.trx"
+
+      - name: Run Unit Tests
+        run: >
+          dotnet test tests/AccountantHub.Tests.Unit/AccountantHub.Tests.Unit.csproj
+          --configuration Release
+          --no-build
+          --verbosity normal
+          --logger "trx;LogFileName=unit-tests.trx"
+
+      - name: Upload Build & Architecture Test Results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wp4-1-test-results
+          path: "**/TestResults/*.trx"
+
+  guard-self-verification-gate:
+    name: Real-File Guard Self-Verification (ARCH-09, ARCH-02, ARCH-07a/07b)
+    needs: [ scripts-integrity-check, dotnet-build-and-architecture-gate ]
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 10 SDK (locked by global.json)
+        uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+
+      - name: Restore AccountantHub.slnx
+        run: dotnet restore AccountantHub.slnx
+
+      - name: Execute 3 Real-File Negative Guard Tests (Strict Build=0 + Exact TRX Attribution)
+        shell: pwsh
+        run: ./scripts/run-wp4-1-verification.ps1
+
+      - name: Verify Clean Working Tree After Automatic Revert
+        shell: pwsh
+        run: |
+          $dirty = git status --porcelain -- src/ tests/
+          if ($dirty) {
+            Write-Error "Working tree is dirty after guard self-verification:`n$dirty"
+            exit 1
+          }
+
+      - name: Upload Guard Self-Verification Evidence & TRX Logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wp4-1-guard-self-verification-evidence
+          path: |
+            TestResults/wp4-1-negative-verification-report.md
+            TestResults/wp4-1-negative/*.trx
+
+  cloud-edge-portal-web-check:
+    name: CloudEdge Portal.Web (Independent SPA Typecheck & Build)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: src/CloudEdge/AccountantHub.Portal.Web
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js LTS
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: src/CloudEdge/AccountantHub.Portal.Web/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: TypeScript typecheck
+        run: npm run typecheck
+
+      - name: Production build check
+        run: npm run build

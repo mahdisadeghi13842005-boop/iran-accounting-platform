@@ -1,0 +1,24 @@
+<Solution>
+  <Folder Name="/Shared/">
+    <Project Path="src/Shared/AccountantHub.Contracts/AccountantHub.Contracts.csproj" />
+  </Folder>
+  <Folder Name="/LocalCore/">
+    <Project Path="src/LocalCore/AccountantHub.Domain/AccountantHub.Domain.csproj" />
+    <Project Path="src/LocalCore/AccountantHub.Reporting/AccountantHub.Reporting.csproj" />
+    <Project Path="src/LocalCore/AccountantHub.Application/AccountantHub.Application.csproj" />
+    <Project Path="src/LocalCore/AccountantHub.Infrastructure/AccountantHub.Infrastructure.csproj" />
+    <Project Path="src/LocalCore/AccountantHub.LocalCore.Api/AccountantHub.LocalCore.Api.csproj" />
+    <Project Path="src/LocalCore/AccountantHub.Desktop/AccountantHub.Desktop.csproj" />
+    <Project Path="src/LocalCore/AccountantHub.SyncAgent/AccountantHub.SyncAgent.csproj" />
+    <Project Path="src/LocalCore/AccountantHub.Backup/AccountantHub.Backup.csproj" />
+  </Folder>
+  <Folder Name="/CloudEdge/">
+    <Project Path="src/CloudEdge/AccountantHub.Portal.Api/AccountantHub.Portal.Api.csproj" />
+  </Folder>
+  <Folder Name="/Tests/">
+    <Project Path="tests/AccountantHub.Tests.Architecture/AccountantHub.Tests.Architecture.csproj" />
+    <Project Path="tests/AccountantHub.Tests.Unit/AccountantHub.Tests.Unit.csproj" />
+    <Project Path="tests/AccountantHub.Tests.Integration/AccountantHub.Tests.Integration.csproj" />
+    <Project Path="tests/AccountantHub.Tests.E2E/AccountantHub.Tests.E2E.csproj" />
+  </Folder>
+</Solution>

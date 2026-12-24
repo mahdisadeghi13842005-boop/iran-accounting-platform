@@ -1,0 +1,38 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+    <RootNamespace>AccountantHub.Tests.Architecture</RootNamespace>
+    <AssemblyName>AccountantHub.Tests.Architecture</AssemblyName>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" />
+    <PackageReference Include="xunit" />
+    <PackageReference Include="xunit.runner.visualstudio">
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+      <PrivateAssets>all</PrivateAssets>
+    </PackageReference>
+    <PackageReference Include="NetArchTest.Rules" />
+    <PackageReference Include="Mono.Cecil" />
+  </ItemGroup>
+
+  <!-- Direct references to all net10.0 src assemblies for static inspection.
+       AccountantHub.Desktop (net10.0-windows) is inspected via .csproj manifest + Mono.Cecil on its built output DLL. -->
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Shared\AccountantHub.Contracts\AccountantHub.Contracts.csproj" />
+    <ProjectReference Include="..\..\src\LocalCore\AccountantHub.Domain\AccountantHub.Domain.csproj" />
+    <ProjectReference Include="..\..\src\LocalCore\AccountantHub.Reporting\AccountantHub.Reporting.csproj" />
+    <ProjectReference Include="..\..\src\LocalCore\AccountantHub.Application\AccountantHub.Application.csproj" />
+    <ProjectReference Include="..\..\src\LocalCore\AccountantHub.Infrastructure\AccountantHub.Infrastructure.csproj" />
+    <ProjectReference Include="..\..\src\LocalCore\AccountantHub.LocalCore.Api\AccountantHub.LocalCore.Api.csproj" />
+    <ProjectReference Include="..\..\src\LocalCore\AccountantHub.SyncAgent\AccountantHub.SyncAgent.csproj" />
+    <ProjectReference Include="..\..\src\LocalCore\AccountantHub.Backup\AccountantHub.Backup.csproj" />
+    <ProjectReference Include="..\..\src\CloudEdge\AccountantHub.Portal.Api\AccountantHub.Portal.Api.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Content Include="Rules\module-dependencies.json" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Rules\sensitive-data-allowlist.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>
