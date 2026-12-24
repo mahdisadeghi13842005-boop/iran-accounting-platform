@@ -747,6 +747,81 @@ AS $$
                 ELSE NULLIF(pg_catalog.current_setting('edge.actor_scope', true), '') END;
 $$;
 
+-- Effective E1 intersect E4 permission & fiscal-year helpers (SECURITY DEFINER, zero recursion)
+CREATE OR REPLACE FUNCTION edge_security.portal_has_effective_permission(p_perm text)
+RETURNS boolean
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = pg_catalog, edge_security, edge_identity
+AS $$
+    SELECT p_perm IS NOT NULL AND EXISTS (
+        SELECT 1
+        FROM edge_identity.portal_sessions s
+        JOIN edge_identity.portal_roles r
+          ON r.workspace_id = s.workspace_id
+         AND r.id = s.role_id
+        JOIN edge_identity.edge_authorization_snapshots sn
+          ON sn.workspace_id = s.workspace_id
+         AND sn.company_id = s.company_id
+         AND sn.user_credential_id = s.user_credential_id
+         AND sn.actor_scope = s.actor_scope
+         AND sn.expected_role_id = s.role_id
+         AND sn.expected_role_version = r.role_version
+         AND sn.expected_user_authz_version = s.issued_user_authz_version
+         AND sn.is_active = true
+         AND sn.revoked_at IS NULL
+        WHERE s.workspace_id = edge_security.verified_portal_workspace_id()
+          AND s.company_id = edge_security.verified_portal_company_id()
+          AND s.user_credential_id = edge_security.verified_portal_user_id()
+          AND s.id = edge_security.verified_portal_session_id()
+          AND s.actor_scope = edge_security.verified_portal_actor_scope()
+          AND s.status = 'ACTIVE'
+          AND s.revoked_at IS NULL
+          AND s.expires_at > pg_catalog.clock_timestamp()
+          AND p_perm = ANY(r.allowed_permissions)
+          AND p_perm = ANY(sn.effective_permissions)
+    );
+$$;
+
+CREATE OR REPLACE FUNCTION edge_security.portal_allows_fiscal_year(p_fiscal_year_id uuid)
+RETURNS boolean
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = pg_catalog, edge_security, edge_identity
+AS $$
+    SELECT CASE
+        WHEN p_fiscal_year_id IS NULL THEN true
+        ELSE EXISTS (
+            SELECT 1
+            FROM edge_identity.portal_sessions s
+            JOIN edge_identity.portal_roles r
+              ON r.workspace_id = s.workspace_id
+             AND r.id = s.role_id
+            JOIN edge_identity.edge_authorization_snapshots sn
+              ON sn.workspace_id = s.workspace_id
+             AND sn.company_id = s.company_id
+             AND sn.user_credential_id = s.user_credential_id
+             AND sn.actor_scope = s.actor_scope
+             AND sn.expected_role_id = s.role_id
+             AND sn.expected_role_version = r.role_version
+             AND sn.expected_user_authz_version = s.issued_user_authz_version
+             AND sn.is_active = true
+             AND sn.revoked_at IS NULL
+            WHERE s.workspace_id = edge_security.verified_portal_workspace_id()
+              AND s.company_id = edge_security.verified_portal_company_id()
+              AND s.user_credential_id = edge_security.verified_portal_user_id()
+              AND s.id = edge_security.verified_portal_session_id()
+              AND s.actor_scope = edge_security.verified_portal_actor_scope()
+              AND s.status = 'ACTIVE'
+              AND s.revoked_at IS NULL
+              AND s.expires_at > pg_catalog.clock_timestamp()
+              AND p_fiscal_year_id = ANY(sn.allowed_fiscal_year_ids)
+        )
+    END;
+$$;
+
 -- Verified workspace for AUTH_ATTEMPT ephemeral context (used by E2/E3 FORCE RLS policies)
 CREATE OR REPLACE FUNCTION edge_security.verified_auth_attempt_workspace_id()
 RETURNS uuid
@@ -1715,10 +1790,6 @@ BEGIN
     IF pg_catalog.current_setting('app.migration_mode', true) = 'ON' AND session_user = 'edge_schema_migrator' THEN
         RETURN NEW;
     END IF;
-    -- Allow cluster superuser fixture seeding during integration tests
-    IF session_user = 'postgres' AND current_user = 'postgres' THEN
-        RETURN NEW;
-    END IF;
 
     IF v_ws IS NULL OR v_cid IS NULL OR v_uid IS NULL OR v_sid IS NULL THEN
         RAISE EXCEPTION 'AH_E8_PORTAL_CONTEXT_REQUIRED' USING ERRCODE = '42501';
@@ -1731,6 +1802,26 @@ BEGIN
        OR NEW.actor_session_id IS DISTINCT FROM v_sid
        OR NEW.actor_scope IS DISTINCT FROM v_scope THEN
         RAISE EXCEPTION 'AH_E8_IDENTITY_SPOOF_BLOCKED' USING ERRCODE = '42501';
+    END IF;
+
+    -- Enforce E1 intersect E4 permission checks for export/download audit events
+    IF NEW.event_code IN ('EXPORT_PDF', 'PROJECTION_EXPORT_PDF') THEN
+        IF NOT edge_security.portal_has_effective_permission('projection.export_pdf') THEN
+            RAISE EXCEPTION 'AH_E8_PERMISSION_DENIED' USING ERRCODE = '42501';
+        END IF;
+    ELSIF NEW.event_code IN ('EXPORT_EXCEL', 'PROJECTION_EXPORT_EXCEL') THEN
+        IF NOT edge_security.portal_has_effective_permission('projection.export_excel') THEN
+            RAISE EXCEPTION 'AH_E8_PERMISSION_DENIED' USING ERRCODE = '42501';
+        END IF;
+    ELSIF NEW.event_code IN ('DOWNLOAD_DOC', 'DOCUMENT_DOWNLOAD') THEN
+        IF NOT edge_security.portal_has_effective_permission('document.download') THEN
+            RAISE EXCEPTION 'AH_E8_PERMISSION_DENIED' USING ERRCODE = '42501';
+        END IF;
+    ELSIF NEW.event_code = 'PROJECTION_EXPORTED' THEN
+        IF NOT (edge_security.portal_has_effective_permission('projection.export_pdf')
+                OR edge_security.portal_has_effective_permission('projection.export_excel')) THEN
+            RAISE EXCEPTION 'AH_E8_PERMISSION_DENIED' USING ERRCODE = '42501';
+        END IF;
     END IF;
 
     -- Validate polymorphic resource exists under FORCE RLS
@@ -1794,6 +1885,26 @@ DECLARE
 BEGIN
     IF v_ws IS NULL OR v_cid IS NULL OR v_uid IS NULL OR v_sid IS NULL THEN
         RAISE EXCEPTION 'AH_PORTAL_CONTEXT_REQUIRED' USING ERRCODE = '42501';
+    END IF;
+    IF p_event_code IN ('EXPORT_PDF', 'PROJECTION_EXPORT_PDF') THEN
+        IF NOT edge_security.portal_has_effective_permission('projection.export_pdf') THEN
+            RAISE EXCEPTION 'AH_PORTAL_PERMISSION_DENIED' USING ERRCODE = '42501';
+        END IF;
+    ELSIF p_event_code IN ('EXPORT_EXCEL', 'PROJECTION_EXPORT_EXCEL') THEN
+        IF NOT edge_security.portal_has_effective_permission('projection.export_excel') THEN
+            RAISE EXCEPTION 'AH_PORTAL_PERMISSION_DENIED' USING ERRCODE = '42501';
+        END IF;
+    ELSIF p_event_code IN ('DOWNLOAD_DOC', 'DOCUMENT_DOWNLOAD') THEN
+        IF NOT edge_security.portal_has_effective_permission('document.download') THEN
+            RAISE EXCEPTION 'AH_PORTAL_PERMISSION_DENIED' USING ERRCODE = '42501';
+        END IF;
+    ELSIF p_event_code = 'PROJECTION_EXPORTED' THEN
+        IF NOT (edge_security.portal_has_effective_permission('projection.export_pdf')
+                OR edge_security.portal_has_effective_permission('projection.export_excel')) THEN
+            RAISE EXCEPTION 'AH_PORTAL_PERMISSION_DENIED' USING ERRCODE = '42501';
+        END IF;
+    ELSE
+        RAISE EXCEPTION 'AH_PORTAL_UNSUPPORTED_EXPORT_EVENT' USING ERRCODE = '22023';
     END IF;
     SELECT s.* INTO v_snap
     FROM edge_projection.read_only_projection_snapshots s
@@ -2198,11 +2309,52 @@ CREATE POLICY p_e4_portal_sel ON edge_identity.edge_authorization_snapshots
     USING (workspace_id = edge_security.verified_portal_workspace_id() AND company_id = edge_security.verified_portal_company_id());
 CREATE POLICY p_e6_portal_sel ON edge_projection.read_only_projection_snapshots
     AS PERMISSIVE FOR SELECT TO edge_portal_runtime
-    USING (workspace_id = edge_security.verified_portal_workspace_id() AND company_id = edge_security.verified_portal_company_id());
-CREATE POLICY p_e7_portal_all ON edge_staging.portal_upload_buffers
-    AS PERMISSIVE FOR ALL TO edge_portal_runtime
-    USING (workspace_id = edge_security.verified_portal_workspace_id() AND company_id = edge_security.verified_portal_company_id())
-    WITH CHECK (workspace_id = edge_security.verified_portal_workspace_id() AND company_id = edge_security.verified_portal_company_id());
+    USING (
+        workspace_id = edge_security.verified_portal_workspace_id()
+        AND company_id = edge_security.verified_portal_company_id()
+        AND edge_security.portal_has_effective_permission('projection.view')
+        AND edge_security.portal_allows_fiscal_year(fiscal_year_id)
+    );
+CREATE POLICY p_e7_portal_sel ON edge_staging.portal_upload_buffers
+    AS PERMISSIVE FOR SELECT TO edge_portal_runtime
+    USING (
+        workspace_id = edge_security.verified_portal_workspace_id()
+        AND company_id = edge_security.verified_portal_company_id()
+        AND uploaded_by_user_id = edge_security.verified_portal_user_id()
+        AND edge_security.portal_has_effective_permission('upload.view_own')
+    );
+CREATE POLICY p_e7_portal_ins ON edge_staging.portal_upload_buffers
+    AS PERMISSIVE FOR INSERT TO edge_portal_runtime
+    WITH CHECK (
+        workspace_id = edge_security.verified_portal_workspace_id()
+        AND company_id = edge_security.verified_portal_company_id()
+        AND uploaded_by_user_id = edge_security.verified_portal_user_id()
+        AND edge_security.portal_has_effective_permission('upload.create')
+    );
+CREATE POLICY p_e7_portal_upd ON edge_staging.portal_upload_buffers
+    AS PERMISSIVE FOR UPDATE TO edge_portal_runtime
+    USING (
+        workspace_id = edge_security.verified_portal_workspace_id()
+        AND company_id = edge_security.verified_portal_company_id()
+        AND uploaded_by_user_id = edge_security.verified_portal_user_id()
+        AND (edge_security.portal_has_effective_permission('upload.create')
+             OR edge_security.portal_has_effective_permission('upload.view_own'))
+    )
+    WITH CHECK (
+        workspace_id = edge_security.verified_portal_workspace_id()
+        AND company_id = edge_security.verified_portal_company_id()
+        AND uploaded_by_user_id = edge_security.verified_portal_user_id()
+        AND (edge_security.portal_has_effective_permission('upload.create')
+             OR edge_security.portal_has_effective_permission('upload.view_own'))
+    );
+CREATE POLICY p_e7_portal_del ON edge_staging.portal_upload_buffers
+    AS PERMISSIVE FOR DELETE TO edge_portal_runtime
+    USING (
+        workspace_id = edge_security.verified_portal_workspace_id()
+        AND company_id = edge_security.verified_portal_company_id()
+        AND uploaded_by_user_id = edge_security.verified_portal_user_id()
+        AND edge_security.portal_has_effective_permission('upload.view_own')
+    );
 
 -- E8: strict INSERT-only policy for edge_portal_runtime (zero SELECT!)
 CREATE POLICY p_e8_portal_runtime_insert ON edge_staging.edge_audit_event_outbox

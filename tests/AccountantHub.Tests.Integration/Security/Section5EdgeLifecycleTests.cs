@@ -28,10 +28,15 @@ public sealed class Section5EdgeLifecycleTests(Pg17TestFixture fx)
     public async Task EDGE_LIFE_02_E8_delete_blocked_before_confirm_and_purge()
     {
         await using NpgsqlConnection su = await fx.OpenEdgeSuperuserAsync();
+        await using NpgsqlCommand find = new("SELECT id FROM edge_staging.edge_audit_event_outbox WHERE event_code = 'SEED_VIEW' LIMIT 1", su);
+        object? idObj = await find.ExecuteScalarAsync();
+        Assert.NotNull(idObj);
+        Guid e8Id = (Guid)idObj!;
+
         PostgresException ex = await Assert.ThrowsAsync<PostgresException>(async () =>
         {
             await using NpgsqlCommand del = new("DELETE FROM edge_staging.edge_audit_event_outbox WHERE id = @id", su);
-            del.Parameters.AddWithValue("id", Pg17TestFixture.EdgeOutboxA1);
+            del.Parameters.AddWithValue("id", e8Id);
             await del.ExecuteNonQueryAsync();
         });
         Assert.Equal("42501", ex.SqlState);

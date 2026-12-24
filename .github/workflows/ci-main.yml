@@ -717,46 +717,19 @@ jobs:
           "
           docker exec ah-b04-primary psql -U postgres -d cloud_edge_db -c "SELECT pg_reload_conf();"
 
-          # === EMPIRICAL EXPERIMENT 1: WITHOUT pg_checkpoint & pg_read_all_settings ===
-          echo "=== EMPIRICAL TEST 1: pgBackRest WITHOUT pg_checkpoint & pg_read_all_settings ==="
-          EXP1_OUT=0
-          if docker exec -u postgres ah-b04-primary pgbackrest --stanza=cloud_edge stanza-create; then
-            echo "EXP1_STANZA_CREATE=OK"
-          else
-            EXP1_OUT=$?
-            echo "EXP1_STANZA_CREATE=FAIL (exit=$EXP1_OUT)"
-          fi
-          if docker exec -u postgres ah-b04-primary pgbackrest --stanza=cloud_edge check; then
-            echo "EXP1_CHECK=OK"
-          else
-            echo "EXP1_CHECK=FAIL"
-          fi
-          if docker exec -u postgres ah-b04-primary pgbackrest --stanza=cloud_edge backup --type=full; then
-            echo "EXP1_FULL_BACKUP=OK"
-          else
-            echo "EXP1_FULL_BACKUP=FAIL"
-          fi
-
-          # === EMPIRICAL TEST 2: Grant ONLY pg_read_all_settings first, test stanza-create/check/backup ===
-          echo "=== EMPIRICAL TEST 2A: Granting pg_read_all_settings ONLY (INHERIT TRUE, SET FALSE, ADMIN FALSE) ==="
+          # === OFFICIAL BOOTSTRAP VERIFICATION (NO EXTRA GRANT, NO pg_checkpoint!) ===
+          echo "=== Verify edge_backup_db memberships from official 00_edge_roles_and_schemas.sql ==="
           docker exec ah-b04-primary psql -U postgres -d cloud_edge_db -v ON_ERROR_STOP=1 -c \
-            "GRANT pg_read_all_settings TO edge_backup_db WITH INHERIT TRUE, SET FALSE, ADMIN FALSE;"
+            "SELECT g.rolname, am.inherit_option, am.set_option, am.admin_option FROM pg_auth_members am JOIN pg_roles r ON r.oid=am.member JOIN pg_roles g ON g.oid=am.roleid WHERE r.rolname='edge_backup_db' ORDER BY g.rolname;"
           echo "=== Secret-leakage audit of pg_settings visible to edge_backup_db ==="
           docker exec -e PGPASSWORD="$BKP_PW" ah-b04-primary psql -h 127.0.0.1 -U edge_backup_db -d cloud_edge_db -c \
             "SELECT name, setting FROM pg_settings WHERE name ~* 'pass|secret|key' AND setting <> '' ORDER BY name;"
           docker exec -u postgres ah-b04-primary pgbackrest --stanza=cloud_edge stanza-create
-          echo "EXP2A_STANZA_CREATE=OK"
+          echo "OFFICIAL_BOOTSTRAP_STANZA_CREATE=OK"
           docker exec -u postgres ah-b04-primary pgbackrest --stanza=cloud_edge check
-          echo "EXP2A_CHECK=OK"
-          if docker exec -u postgres ah-b04-primary pgbackrest --stanza=cloud_edge backup --type=full; then
-            echo "EXP2A_FULL_BACKUP=OK (pg_checkpoint NOT required!)"
-          else
-            echo "EXP2A_FULL_BACKUP=FAIL -> EMPIRICAL TEST 2B: Granting pg_checkpoint (INHERIT TRUE, SET FALSE, ADMIN FALSE)"
-            docker exec ah-b04-primary psql -U postgres -d cloud_edge_db -v ON_ERROR_STOP=1 -c \
-              "GRANT pg_checkpoint TO edge_backup_db WITH INHERIT TRUE, SET FALSE, ADMIN FALSE;"
-            docker exec -u postgres ah-b04-primary pgbackrest --stanza=cloud_edge backup --type=full
-            echo "EXP2B_FULL_BACKUP=OK (pg_checkpoint REQUIRED and granted)"
-          fi
+          echo "OFFICIAL_BOOTSTRAP_CHECK=OK"
+          docker exec -u postgres ah-b04-primary pgbackrest --stanza=cloud_edge backup --type=full
+          echo "OFFICIAL_BOOTSTRAP_FULL_BACKUP=OK (no extra GRANT, no pg_checkpoint!)"
 
           # Negative check: prove edge_backup_db is denied 42501 on ALL 14 tables & ALL 6 schemas!
           echo "=== VERIFY 42501 ON ALL 14 TABLES FOR edge_backup_db ==="

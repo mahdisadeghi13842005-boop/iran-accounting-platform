@@ -605,8 +605,6 @@ public sealed class Pg17TestFixture : IAsyncLifetime
             (@projB, @wsB, @cB1, @fy1, 'REPORT_RUN_SNAPSHOT', 'TRIAL_BALANCE', '25100000-0000-0000-0000-000000000099', 'تراز ب', '{"total":999}'::jsonb, @hash, 1);
             INSERT INTO edge_staging.portal_upload_buffers(id, workspace_id, company_id, uploaded_by_user_id, document_name, mime_type, byte_size, content_sha256, storage_object_key, upload_category, idempotency_key, sync_status) VALUES
             (@upA1, @wsA, @cA1, @credA1, 'invoice.pdf', 'application/pdf', 2048, @hash, 'wsA/invoice.pdf', 'INVOICE', 'idem-seed-a1', 'PENDING_SYNC');
-            INSERT INTO edge_staging.edge_audit_event_outbox(id, workspace_id, company_id, actor_user_id, actor_session_id, actor_scope, event_code, source_resource_type, projection_snapshot_id) VALUES
-            (@obA1, @wsA, @cA1, @credA1, @sessA1, 'COMPANY_PORTAL', 'SEED_VIEW', 'PROJECTION_SNAPSHOT', @projKpi);
             """,
             ("wsA", WsA), ("wsB", WsB), ("nA1", NodeA1), ("nB1", NodeB1),
             ("uA1", UserA1), ("uB1", UserB1), ("cA1", CompA1), ("cB1", CompB1), ("fy1", FyA1_1404),
@@ -617,10 +615,21 @@ public sealed class Pg17TestFixture : IAsyncLifetime
             ("ek", EdgeSealKeyV1), ("epk", EdgePromoSealKeyV1), ("egw", EdgeAssertionKeyV2),
             ("spki", PromoSpkiDer), ("modHex", PromoModulusHex),
             ("projRr", EdgeProjA1ReportRun), ("srcRr", EdgeSourceReportRunA1), ("projKpi", EdgeProjA1Kpi), ("projB", EdgeProjB1ReportRun),
-            ("upA1", EdgeUploadA1), ("obA1", EdgeOutboxA1),
+            ("upA1", EdgeUploadA1),
             ("hash", SHA256.HashData("invoice"u8)));
 
         await tx.CommitAsync();
+
+        // Seed E8 strictly via official edge_portal_runtime + valid TX_SEAL_EDGE_PORTAL + record_portal_view_audit (ZERO postgres bypass!)
+        await using (NpgsqlConnection rt = await OpenEdgeAsync("edge_portal_runtime", EdgePortalRuntimePw))
+        await using (NpgsqlTransaction rtx = await rt.BeginTransactionAsync())
+        {
+            await ActivateEdgePortalContextAsync(rt, rtx, WsA, EdgeCredA1, CompA1, EdgeSessionA1);
+            await using NpgsqlCommand aud = new("SELECT edge_staging.record_portal_view_audit('PROJECTION_SNAPSHOT', @id, 'SEED_VIEW')", rt, rtx);
+            aud.Parameters.AddWithValue("id", EdgeProjA1Kpi);
+            await aud.ExecuteNonQueryAsync();
+            await rtx.CommitAsync();
+        }
     }
 
     private static async Task ExecAsync(NpgsqlConnection conn, NpgsqlTransaction tx, string sql, params (string Name, object Value)[] parameters)

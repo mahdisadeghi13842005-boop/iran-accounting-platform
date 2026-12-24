@@ -13,6 +13,8 @@ ALTER FUNCTION edge_security.verified_portal_company_id() OWNER TO edge_security
 ALTER FUNCTION edge_security.verified_portal_user_id() OWNER TO edge_security_definer;
 ALTER FUNCTION edge_security.verified_portal_session_id() OWNER TO edge_security_definer;
 ALTER FUNCTION edge_security.verified_portal_actor_scope() OWNER TO edge_security_definer;
+ALTER FUNCTION edge_security.portal_has_effective_permission(text) OWNER TO edge_security_definer;
+ALTER FUNCTION edge_security.portal_allows_fiscal_year(uuid) OWNER TO edge_security_definer;
 ALTER FUNCTION edge_security.verified_auth_attempt_workspace_id() OWNER TO edge_security_definer;
 ALTER FUNCTION edge_security.authenticate_portal_user(uuid, text, text, uuid, text, text, timestamptz, timestamptz, bytea, bytea) OWNER TO edge_security_definer;
 ALTER FUNCTION edge_security.portal_update_user_credential(uuid, text, boolean, text, text, boolean) OWNER TO edge_security_definer;
@@ -75,6 +77,8 @@ GRANT EXECUTE ON FUNCTION edge_security.verified_portal_company_id() TO edge_por
 GRANT EXECUTE ON FUNCTION edge_security.verified_portal_user_id() TO edge_portal_runtime, edge_security_definer;
 GRANT EXECUTE ON FUNCTION edge_security.verified_portal_session_id() TO edge_portal_runtime, edge_security_definer;
 GRANT EXECUTE ON FUNCTION edge_security.verified_portal_actor_scope() TO edge_portal_runtime, edge_security_definer;
+GRANT EXECUTE ON FUNCTION edge_security.portal_has_effective_permission(text) TO edge_portal_runtime, edge_security_definer;
+GRANT EXECUTE ON FUNCTION edge_security.portal_allows_fiscal_year(uuid) TO edge_portal_runtime, edge_security_definer;
 GRANT EXECUTE ON FUNCTION edge_security.verified_auth_attempt_workspace_id() TO edge_security_definer, edge_sync_definer;
 GRANT EXECUTE ON FUNCTION edge_security.authenticate_portal_user(uuid, text, text, uuid, text, text, timestamptz, timestamptz, bytea, bytea) TO edge_portal_runtime;
 GRANT EXECUTE ON FUNCTION edge_security.portal_update_user_credential(uuid, text, boolean, text, text, boolean) TO edge_portal_runtime;

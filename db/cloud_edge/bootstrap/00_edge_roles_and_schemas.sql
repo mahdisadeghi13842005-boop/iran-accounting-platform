@@ -44,8 +44,10 @@ ALTER ROLE edge_portal_runtime WITH LOGIN PASSWORD :'pw_edge_portal_runtime';
 ALTER ROLE edge_sync_ingestor WITH LOGIN PASSWORD :'pw_edge_sync_ingestor';
 ALTER ROLE edge_backup_db WITH LOGIN REPLICATION NOINHERIT PASSWORD :'pw_edge_backup_db';
 
--- Backup monitoring membership: strictly INHERIT TRUE, SET FALSE, ADMIN FALSE
+-- Backup monitoring memberships: strictly INHERIT TRUE, SET FALSE, ADMIN FALSE
+-- Empirically verified on pgBackRest 2.60.2 + PostgreSQL 17.12: pg_read_all_settings IS required; pg_checkpoint is NOT required.
 GRANT pg_read_all_stats TO edge_backup_db WITH INHERIT TRUE, SET FALSE, ADMIN FALSE;
+GRANT pg_read_all_settings TO edge_backup_db WITH INHERIT TRUE, SET FALSE, ADMIN FALSE;
 
 -- 6 pg_catalog backup functions granted solely to edge_backup_db
 GRANT EXECUTE ON FUNCTION pg_catalog.pg_backup_start(text, boolean) TO edge_backup_db;

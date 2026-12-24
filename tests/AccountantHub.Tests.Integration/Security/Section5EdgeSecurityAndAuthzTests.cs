@@ -487,6 +487,159 @@ public sealed class Section5EdgeSecurityAndAuthzTests(Pg17TestFixture fx)
     }
 
     [Fact]
+    public async Task EDGE_SEC_09_E8_all_4_identity_cols_spoof_no_seal_and_other_roles_denied_42501()
+    {
+        // (a) Direct INSERT by edge_portal_runtime WITHOUT valid TX_SEAL_EDGE_PORTAL -> 42501
+        await using (NpgsqlConnection rt = await fx.OpenEdgeAsync("edge_portal_runtime", fx.EdgePortalRuntimePw))
+        {
+            PostgresException noCtx = await Assert.ThrowsAsync<PostgresException>(async () =>
+            {
+                await using NpgsqlCommand ins = new("""
+                    INSERT INTO edge_staging.edge_audit_event_outbox(
+                        workspace_id, company_id, actor_user_id, actor_session_id, actor_scope,
+                        event_code, source_resource_type, projection_snapshot_id
+                    ) VALUES (@ws, @c, @u, @s, 'COMPANY_PORTAL', 'VIEW', 'PROJECTION_SNAPSHOT', @ps);
+                    """, rt);
+                ins.Parameters.AddWithValue("ws", Pg17TestFixture.WsA);
+                ins.Parameters.AddWithValue("c", Pg17TestFixture.CompA1);
+                ins.Parameters.AddWithValue("u", Pg17TestFixture.EdgeCredA1);
+                ins.Parameters.AddWithValue("s", Pg17TestFixture.EdgeSessionA1);
+                ins.Parameters.AddWithValue("ps", Pg17TestFixture.EdgeProjA1Kpi);
+                await ins.ExecuteNonQueryAsync();
+            });
+            Assert.Equal("42501", noCtx.SqlState);
+
+            // (b) Each of the 4 identity columns spoofed individually inside valid TX_SEAL_EDGE_PORTAL -> 42501
+            await using NpgsqlTransaction tx = await rt.BeginTransactionAsync();
+            await fx.ActivateEdgePortalContextAsync(rt, tx, Pg17TestFixture.WsA, Pg17TestFixture.EdgeCredA1, Pg17TestFixture.CompA1, Pg17TestFixture.EdgeSessionA1);
+
+            (string Label, Guid Ws, Guid C, Guid U, Guid S)[] spoofs =
+            [
+                ("ws", Pg17TestFixture.WsB, Pg17TestFixture.CompA1, Pg17TestFixture.EdgeCredA1, Pg17TestFixture.EdgeSessionA1),
+                ("company", Pg17TestFixture.WsA, Pg17TestFixture.CompB1, Pg17TestFixture.EdgeCredA1, Pg17TestFixture.EdgeSessionA1),
+                ("user", Pg17TestFixture.WsA, Pg17TestFixture.CompA1, Pg17TestFixture.EdgeCredB1, Pg17TestFixture.EdgeSessionA1),
+                ("session", Pg17TestFixture.WsA, Pg17TestFixture.CompA1, Pg17TestFixture.EdgeCredA1, Guid.NewGuid())
+            ];
+            foreach ((string label, Guid ws, Guid c, Guid u, Guid s) in spoofs)
+            {
+                string sp = $"sp_spoof_{label}";
+                await tx.SaveAsync(sp);
+                PostgresException ex = await Assert.ThrowsAsync<PostgresException>(async () =>
+                {
+                    await using NpgsqlCommand ins = new("""
+                        INSERT INTO edge_staging.edge_audit_event_outbox(
+                            workspace_id, company_id, actor_user_id, actor_session_id, actor_scope,
+                            event_code, source_resource_type, projection_snapshot_id
+                        ) VALUES (@ws, @c, @u, @s, 'COMPANY_PORTAL', 'VIEW', 'PROJECTION_SNAPSHOT', @ps);
+                        """, rt, tx);
+                    ins.Parameters.AddWithValue("ws", ws);
+                    ins.Parameters.AddWithValue("c", c);
+                    ins.Parameters.AddWithValue("u", u);
+                    ins.Parameters.AddWithValue("s", s);
+                    ins.Parameters.AddWithValue("ps", Pg17TestFixture.EdgeProjA1Kpi);
+                    await ins.ExecuteNonQueryAsync();
+                });
+                Assert.Equal("42501", ex.SqlState);
+                await tx.RollbackAsync(sp);
+            }
+        }
+
+        // (c) Direct INSERT by edge_sync_ingestor (real mTLS) and edge_backup_db -> 42501
+        await using (NpgsqlDataSource ds = fx.BuildMtlsDataSource(false, "edge_sync_ingestor", fx.EdgeSyncIngestorPw, "node-a1"))
+        await using (NpgsqlConnection ing = await ds.OpenConnectionAsync())
+        {
+            PostgresException ex = await Assert.ThrowsAsync<PostgresException>(async () =>
+            {
+                await using NpgsqlCommand ins = new("""
+                    INSERT INTO edge_staging.edge_audit_event_outbox(
+                        workspace_id, company_id, actor_user_id, actor_session_id, actor_scope,
+                        event_code, source_resource_type, projection_snapshot_id
+                    ) VALUES (@ws, @c, @u, @s, 'COMPANY_PORTAL', 'VIEW', 'PROJECTION_SNAPSHOT', @ps);
+                    """, ing);
+                ins.Parameters.AddWithValue("ws", Pg17TestFixture.WsA);
+                ins.Parameters.AddWithValue("c", Pg17TestFixture.CompA1);
+                ins.Parameters.AddWithValue("u", Pg17TestFixture.EdgeCredA1);
+                ins.Parameters.AddWithValue("s", Pg17TestFixture.EdgeSessionA1);
+                ins.Parameters.AddWithValue("ps", Pg17TestFixture.EdgeProjA1Kpi);
+                await ins.ExecuteNonQueryAsync();
+            });
+            Assert.Equal("42501", ex.SqlState);
+        }
+
+        await using (NpgsqlConnection bkp = await fx.OpenEdgeAsync("edge_backup_db", fx.EdgeBackupDbPw))
+        {
+            PostgresException ex = await Assert.ThrowsAsync<PostgresException>(async () =>
+            {
+                await using NpgsqlCommand ins = new("""
+                    INSERT INTO edge_staging.edge_audit_event_outbox(
+                        workspace_id, company_id, actor_user_id, actor_session_id, actor_scope,
+                        event_code, source_resource_type, projection_snapshot_id
+                    ) VALUES (@ws, @c, @u, @s, 'COMPANY_PORTAL', 'VIEW', 'PROJECTION_SNAPSHOT', @ps);
+                    """, bkp);
+                ins.Parameters.AddWithValue("ws", Pg17TestFixture.WsA);
+                ins.Parameters.AddWithValue("c", Pg17TestFixture.CompA1);
+                ins.Parameters.AddWithValue("u", Pg17TestFixture.EdgeCredA1);
+                ins.Parameters.AddWithValue("s", Pg17TestFixture.EdgeSessionA1);
+                ins.Parameters.AddWithValue("ps", Pg17TestFixture.EdgeProjA1Kpi);
+                await ins.ExecuteNonQueryAsync();
+            });
+            Assert.Equal("42501", ex.SqlState);
+        }
+
+        // (d) Verify ZERO INSERT privilege on E8 for edge_sync_definer and edge_security_definer
+        await using (NpgsqlConnection su = await fx.OpenEdgeSuperuserAsync())
+        {
+            foreach (string role in new[] { "edge_sync_definer", "edge_security_definer", "edge_sync_ingestor", "edge_backup_db" })
+            {
+                await using NpgsqlCommand priv = new("SELECT has_table_privilege(@r, 'edge_staging.edge_audit_event_outbox', 'INSERT')", su);
+                priv.Parameters.AddWithValue("r", role);
+                Assert.False((bool)(await priv.ExecuteScalarAsync())!, $"{role} must NOT have INSERT on E8.");
+            }
+        }
+    }
+
+    [Fact]
+    public async Task EDGE_SEC_09_E8_postgres_direct_insert_blocked_by_trigger_and_single_insert_policy()
+    {
+        await using NpgsqlConnection su = await fx.OpenEdgeSuperuserAsync();
+
+        // Even cluster superuser 'postgres' outside valid portal context MUST be blocked by trigger (42501)
+        PostgresException ex = await Assert.ThrowsAsync<PostgresException>(async () =>
+        {
+            await using NpgsqlCommand ins = new("""
+                INSERT INTO edge_staging.edge_audit_event_outbox(
+                    workspace_id, company_id, actor_user_id, actor_session_id, actor_scope,
+                    event_code, source_resource_type, projection_snapshot_id
+                ) VALUES (@ws, @c, @u, @s, 'COMPANY_PORTAL', 'BYPASS_ATTEMPT', 'PROJECTION_SNAPSHOT', @ps);
+                """, su);
+            ins.Parameters.AddWithValue("ws", Pg17TestFixture.WsA);
+            ins.Parameters.AddWithValue("c", Pg17TestFixture.CompA1);
+            ins.Parameters.AddWithValue("u", Pg17TestFixture.EdgeCredA1);
+            ins.Parameters.AddWithValue("s", Pg17TestFixture.EdgeSessionA1);
+            ins.Parameters.AddWithValue("ps", Pg17TestFixture.EdgeProjA1Kpi);
+            await ins.ExecuteNonQueryAsync();
+        });
+        Assert.Equal("42501", ex.SqlState);
+        Assert.Contains("AH_E8_PORTAL_CONTEXT_REQUIRED", ex.MessageText, StringComparison.Ordinal);
+
+        // Audit pg_policies: ONLY p_e8_portal_runtime_insert allows INSERT on E8
+        await using NpgsqlCommand pol = new("""
+            SELECT policyname FROM pg_policies
+            WHERE schemaname = 'edge_staging'
+              AND tablename = 'edge_audit_event_outbox'
+              AND cmd IN ('INSERT', 'ALL')
+            ORDER BY policyname;
+            """, su);
+        List<string> policies = [];
+        await using NpgsqlDataReader r = await pol.ExecuteReaderAsync();
+        while (await r.ReadAsync())
+        {
+            policies.Add(r.GetString(0));
+        }
+        Assert.Equal(["p_e8_portal_runtime_insert"], policies);
+    }
+
+    [Fact]
     public async Task EDGE_SEC_10_E1_and_E4_permission_array_validation_and_source_grant_immutable()
     {
         await using NpgsqlConnection su = await fx.OpenEdgeSuperuserAsync();
@@ -560,6 +713,27 @@ public sealed class Section5EdgeSecurityAndAuthzTests(Pg17TestFixture fx)
             """, su))
         {
             Assert.Equal(0L, Convert.ToInt64(await fnAcl.ExecuteScalarAsync(), CultureInfo.InvariantCulture));
+        }
+
+        // Exact edge_backup_db role membership audit: ONLY pg_read_all_settings and pg_read_all_stats (INHERIT=true, SET=false, ADMIN=false)
+        await using (NpgsqlCommand bkpMem = new("""
+            SELECT g.rolname, am.inherit_option, am.set_option, am.admin_option
+            FROM pg_auth_members am
+            JOIN pg_roles r ON r.oid = am.member
+            JOIN pg_roles g ON g.oid = am.roleid
+            WHERE r.rolname = 'edge_backup_db'
+            ORDER BY g.rolname;
+            """, su))
+        {
+            List<(string Role, bool Inh, bool Set, bool Adm)> rows = [];
+            await using NpgsqlDataReader r = await bkpMem.ExecuteReaderAsync();
+            while (await r.ReadAsync())
+            {
+                rows.Add((r.GetString(0), r.GetBoolean(1), r.GetBoolean(2), r.GetBoolean(3)));
+            }
+            Assert.Equal(2, rows.Count);
+            Assert.Equal(("pg_read_all_settings", true, false, false), rows[0]);
+            Assert.Equal(("pg_read_all_stats", true, false, false), rows[1]);
         }
     }
 

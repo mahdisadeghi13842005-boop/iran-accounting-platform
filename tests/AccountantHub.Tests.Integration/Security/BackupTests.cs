@@ -16,8 +16,8 @@ public sealed class BackupTests(Pg17TestFixture fx)
     [Fact]
     public async Task B_02_Backup_roles_inherit_pg_read_all_stats_without_set_or_admin_option()
     {
-        await VerifyStatsMembershipAsync(true, "backup_db", fx.BackupDbPw);
-        await VerifyStatsMembershipAsync(false, "edge_backup_db", fx.EdgeBackupDbPw);
+        await VerifyStatsMembershipAsync(true, "backup_db", fx.BackupDbPw, ["pg_read_all_stats"]);
+        await VerifyStatsMembershipAsync(false, "edge_backup_db", fx.EdgeBackupDbPw, ["pg_read_all_settings", "pg_read_all_stats"]);
     }
 
     [Fact]
@@ -78,23 +78,29 @@ public sealed class BackupTests(Pg17TestFixture fx)
         }
     }
 
-    private async Task VerifyStatsMembershipAsync(bool isLocal, string role, string pw)
+    private async Task VerifyStatsMembershipAsync(bool isLocal, string role, string pw, string[] expectedRoles)
     {
         await using NpgsqlConnection su = isLocal ? await fx.OpenLocalSuperuserAsync() : await fx.OpenEdgeSuperuserAsync();
         await using (NpgsqlCommand meta = new("""
-            SELECT am.inherit_option, am.set_option, am.admin_option
+            SELECT g.rolname, am.inherit_option, am.set_option, am.admin_option
             FROM pg_auth_members am
             JOIN pg_roles r ON r.oid = am.member
             JOIN pg_roles g ON g.oid = am.roleid
-            WHERE r.rolname = @r AND g.rolname = 'pg_read_all_stats';
+            WHERE r.rolname = @r
+            ORDER BY g.rolname;
             """, su))
         {
             meta.Parameters.AddWithValue("r", role);
+            List<string> actual = [];
             await using NpgsqlDataReader reader = await meta.ExecuteReaderAsync();
-            Assert.True(await reader.ReadAsync());
-            Assert.True(reader.GetBoolean(0));
-            Assert.False(reader.GetBoolean(1));
-            Assert.False(reader.GetBoolean(2));
+            while (await reader.ReadAsync())
+            {
+                actual.Add(reader.GetString(0));
+                Assert.True(reader.GetBoolean(1));
+                Assert.False(reader.GetBoolean(2));
+                Assert.False(reader.GetBoolean(3));
+            }
+            Assert.Equal(expectedRoles, actual);
         }
 
         await using NpgsqlConnection bkp = isLocal ? await fx.OpenLocalAsync(role, pw) : await fx.OpenEdgeAsync(role, pw);
@@ -103,11 +109,14 @@ public sealed class BackupTests(Pg17TestFixture fx)
             Assert.True(Convert.ToInt64(await arch.ExecuteScalarAsync(), System.Globalization.CultureInfo.InvariantCulture) >= 1L);
         }
 
-        PostgresException ex = await Assert.ThrowsAsync<PostgresException>(async () =>
+        foreach (string granted in expectedRoles)
         {
-            await using NpgsqlCommand sr = new("SET ROLE pg_read_all_stats", bkp);
-            await sr.ExecuteNonQueryAsync();
-        });
-        Assert.Equal("42501", ex.SqlState);
+            PostgresException ex = await Assert.ThrowsAsync<PostgresException>(async () =>
+            {
+                await using NpgsqlCommand sr = new($"SET ROLE {granted}", bkp);
+                await sr.ExecuteNonQueryAsync();
+            });
+            Assert.Equal("42501", ex.SqlState);
+        }
     }
 }
