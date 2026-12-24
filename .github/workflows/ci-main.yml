@@ -334,6 +334,7 @@ jobs:
           chmod 644 "$MTLS_DIR/crl/ah-sync-revoked.crl" "$MTLS_DIR/ah-sync-revoked-updated.crl"
 
           # Prepare server TLS dirs with UID 999 (postgres container user) permissions
+          chmod 755 "$MTLS_DIR" "$MTLS_DIR/crl" "$MTLS_DIR/pg-local-tls" "$MTLS_DIR/pg-edge-tls" "$MTLS_DIR/pg-local-cfg" "$MTLS_DIR/pg-edge-cfg"
           for d in pg-local-tls pg-edge-tls; do
             cp "$MTLS_DIR/server.crt" "$MTLS_DIR/server.key" "$MTLS_DIR/ca-chain.crt" "$MTLS_DIR/$d/"
             chmod 644 "$MTLS_DIR/$d/server.crt" "$MTLS_DIR/$d/ca-chain.crt"
@@ -344,6 +345,7 @@ jobs:
           # PostgreSQL configs enforcing TLSv1.3 + CA + CRL + clientcert=verify-full + map + hostnossl reject
           for cfg in pg-local-cfg pg-edge-cfg; do
             cat > "$MTLS_DIR/$cfg/postgresql.conf" << 'EOF'
+          data_directory = '/var/lib/postgresql/data'
           listen_addresses = '*'
           port = 5432
           ssl = on
@@ -363,6 +365,7 @@ jobs:
           sync_node_map  /^ah-sync-node:[0-9a-f-]+:[0-9a-f-]+$/  sync_agent_db
           edge_sync_map  /^ah-sync-node:[0-9a-f-]+:[0-9a-f-]+$/  edge_sync_ingestor
           EOF
+            chmod 644 "$MTLS_DIR/$cfg/postgresql.conf" "$MTLS_DIR/$cfg/pg_ident.conf"
           done
 
           cat > "$MTLS_DIR/pg-local-cfg/pg_hba.conf" << 'EOF'
@@ -384,6 +387,7 @@ jobs:
           hostssl   all        all                0.0.0.0/0     scram-sha-256
           hostnossl all        all                0.0.0.0/0     scram-sha-256
           EOF
+          chmod 644 "$MTLS_DIR/pg-local-cfg/pg_hba.conf" "$MTLS_DIR/pg-edge-cfg/pg_hba.conf"
 
           # Make test-side client keys readable by runner user
           chmod 644 "$MTLS_DIR"/*.crt "$MTLS_DIR"/*.key
@@ -426,12 +430,24 @@ jobs:
             postgres:17 -c config_file=/etc/postgresql/postgresql.conf
 
           for ctr in ah-local-core-pg17 ah-cloud-edge-pg17; do
+            ready=0
             for i in $(seq 1 30); do
+              if ! docker ps -q -f "name=^${ctr}$" | grep -q .; then
+                echo "=== $ctr exited early; logs: ==="
+                docker logs "$ctr" || true
+                exit 1
+              fi
               if docker exec "$ctr" pg_isready -U postgres >/dev/null 2>&1; then
+                ready=1
                 break
               fi
               sleep 1
             done
+            if [ "$ready" -ne 1 ]; then
+              echo "=== $ctr did not become ready; logs: ==="
+              docker logs "$ctr" || true
+              exit 1
+            fi
             echo "=== $ctr version ==="
             docker exec "$ctr" psql -U postgres -tAc "SELECT version();"
           done
