@@ -59,38 +59,66 @@ public sealed class Section5EdgeDdlRlsMigTests(Pg17TestFixture fx)
     }
 
     [Fact]
-    public async Task EDGE_DDL_02_Preflight_UTF8_und_x_icu_collation_check_E0001_E0002_E0004_and_negative_rejection()
+    public async Task EDGE_DDL_02_Preflight_UTF8_C_collation_check_E0001_E0002_E0004_and_case_collision_audit()
     {
         await using NpgsqlConnection su = await fx.OpenEdgeSuperuserAsync();
 
-        // Positive: Verify encoding UTF8 and exact 5 catalog invariants for pg_catalog."und-x-icu"
+        // Positive: Verify encoding UTF8 and exact catalog invariants for pg_catalog."C" (AH-CANON-EMAIL-V2)
         await using (NpgsqlCommand pf = new("""
             SELECT pg_catalog.getdatabaseencoding(),
                    c.collname,
                    c.collprovider::text,
-                   c.colllocale,
                    c.collencoding
             FROM pg_catalog.pg_collation c
-            WHERE c.oid = pg_catalog.to_regcollation('pg_catalog."und-x-icu"')
+            WHERE c.oid = pg_catalog.to_regcollation('pg_catalog."C"')
               AND c.collnamespace = 'pg_catalog'::regnamespace;
             """, su))
         {
             await using NpgsqlDataReader r = await pf.ExecuteReaderAsync();
             Assert.True(await r.ReadAsync());
             Assert.Equal("UTF8", r.GetString(0));
-            Assert.Equal("und-x-icu", r.GetString(1));
-            Assert.Equal("i", r.GetString(2));
-            Assert.Equal("und", r.GetString(3));
-            Assert.True(r.GetInt32(4) is -1 or 6);
+            Assert.Equal("C", r.GetString(1));
+            Assert.Equal("c", r.GetString(2));
+            Assert.Equal(-1, r.GetInt32(3));
         }
 
-        // Verify ck_e2_email_normalized rejects non-normalized email (23514)
+        // Case-only collision audit on existing E2 rows MUST return 0 (no silent merge/rewrite allowed)
+        await using (NpgsqlCommand col = new("""
+            SELECT count(*) FROM (
+                SELECT workspace_id,
+                       normalize(pg_catalog.lower(pg_catalog.btrim(email_normalized, ' ') COLLATE pg_catalog."C"), NFC) AS canon_email
+                FROM edge_identity.portal_user_credentials
+                GROUP BY workspace_id, normalize(pg_catalog.lower(pg_catalog.btrim(email_normalized, ' ') COLLATE pg_catalog."C"), NFC)
+                HAVING count(*) > 1
+            ) d;
+            """, su))
+        {
+            Assert.Equal(0L, Convert.ToInt64(await col.ExecuteScalarAsync(), CultureInfo.InvariantCulture));
+        }
+
+        // Prove the collision audit query detects simulated case-only pairs in a single workspace
+        await using (NpgsqlCommand simCol = new("""
+            SELECT count(*) FROM (
+                SELECT ws, normalize(pg_catalog.lower(pg_catalog.btrim(em, ' ') COLLATE pg_catalog."C"), NFC)
+                FROM (VALUES
+                    ('11111111-1111-1111-1111-111111111111'::uuid, 'User@example.com'),
+                    ('11111111-1111-1111-1111-111111111111'::uuid, 'user@example.com')
+                ) AS v(ws, em)
+                GROUP BY ws, normalize(pg_catalog.lower(pg_catalog.btrim(em, ' ') COLLATE pg_catalog."C"), NFC)
+                HAVING count(*) > 1
+            ) d;
+            """, su))
+        {
+            Assert.Equal(1L, Convert.ToInt64(await simCol.ExecuteScalarAsync(), CultureInfo.InvariantCulture));
+        }
+
+        // Verify ck_e2_email_normalized rejects non-normalized / case-colliding email (23514) fail-closed
         PostgresException emailEx = await Assert.ThrowsAsync<PostgresException>(async () =>
         {
             await using NpgsqlCommand bad = new("""
                 INSERT INTO edge_identity.portal_user_credentials(
                     id, workspace_id, local_user_id, email_normalized, password_hash, role_id, display_name_fa
-                ) VALUES (@id, @ws, @lu, '  Upper@Example.COM  ', 'h', @r, 'تست');
+                ) VALUES (@id, @ws, @lu, 'A1@example.ir', 'h', @r, 'تست');
                 """, su);
             bad.Parameters.AddWithValue("id", Guid.NewGuid());
             bad.Parameters.AddWithValue("ws", Pg17TestFixture.WsA);
@@ -116,15 +144,16 @@ public sealed class Section5EdgeDdlRlsMigTests(Pg17TestFixture fx)
                 DO $$
                 DECLARE v_coll_oid oid;
                 BEGIN
-                    v_coll_oid := pg_catalog.to_regcollation('pg_catalog."nonexistent-icu"');
+                    v_coll_oid := pg_catalog.to_regcollation('pg_catalog."nonexistent-c-collation"');
                     IF v_coll_oid IS NULL THEN
-                        RAISE EXCEPTION 'AH_EDGE_ICU_COLLATION_MISSING' USING ERRCODE = '22023';
+                        RAISE EXCEPTION 'AH_EDGE_C_COLLATION_MISMATCH' USING ERRCODE = '22023';
                     END IF;
                 END $$;
                 """, su);
             await neg.ExecuteNonQueryAsync();
         });
         Assert.Equal("22023", negEx.SqlState);
+        Assert.Contains("AH_EDGE_C_COLLATION_MISMATCH", negEx.MessageText, StringComparison.Ordinal);
     }
 
     [Fact]

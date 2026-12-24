@@ -1,40 +1,94 @@
+using System.Buffers;
 using System.Text;
 
 namespace AccountantHub.Contracts.CloudEdge;
 
 /// <summary>
 /// Shared canonical email normalizer for CloudEdge authentication and GATEWAY_WS_ASSERTION_V2.
-/// Contract: AH-CANON-EMAIL-V1 — designed to match PostgreSQL 17 ICU root collation
-/// <c>normalize(pg_catalog.lower(pg_catalog.btrim(input, ' ') COLLATE pg_catalog."und-x-icu"), NFC)</c>.
 /// </summary>
+/// <remarks>
+/// Implements Accountant Hub's internal identity policy <c>AH-CANON-EMAIL-V2</c> (Choice B:
+/// ASCII-only lowercase + Unicode NFC, rejecting C0/C1 controls, unpaired UTF-16 surrogates, and
+/// all 66 Unicode noncharacters across planes 0..16).
+/// This is an application-level identity canonicalization policy, NOT an RFC 6531 requirement or
+/// recommendation, and it does not guarantee case-insensitivity or case-preservation in external
+/// mail servers.
+/// Mirrors PostgreSQL 17:
+/// <c>normalize(pg_catalog.lower(pg_catalog.btrim(p_email, ' ') COLLATE pg_catalog."C"), NFC)</c>.
+/// </remarks>
 public static class CanonicalPortalEmailNormalizer
 {
-    public const string ContractVersion = "AH-CANON-EMAIL-V1";
+    public const string ContractVersion = "AH-CANON-EMAIL-V2";
 
     /// <summary>
-    /// Normalizes an email address using the shared canonical rule:
-    /// 1. Trim ASCII space (U+0020) from both ends (matching <c>pg_catalog.btrim(x, ' ')</c>).
-    /// 2. Apply explicit Unicode SpecialCasing full lowercase mappings before <see cref="string.ToLowerInvariant"/>.
-    /// 3. Normalize to Unicode NFC (<see cref="NormalizationForm.FormC"/>).
+    /// Normalizes an email address strictly according to <c>AH-CANON-EMAIL-V2</c> using
+    /// <see cref="Rune"/> iteration so supplementary (astral-plane) code points and surrogate pairs
+    /// are handled accurately.
     /// </summary>
     public static string Normalize(string input)
     {
-        ArgumentNullException.ThrowIfNull(input);
+        if (string.IsNullOrEmpty(input))
+        {
+            throw new ArgumentException("AH_PORTAL_EMAIL_INVALID_CODEPOINT: Email must not be null or empty.", nameof(input));
+        }
 
+        // 1. Validate UTF-16 scalar integrity (reject unpaired surrogates), C0/C1 controls, and all 66 noncharacters (17 planes)
+        ValidateRunes(input, nameof(input));
+
+        // 2. Trim ASCII space (U+0020) only, matching pg_catalog.btrim(p_email, ' ')
         string trimmed = input.Trim(' ');
-        // Unicode SpecialCasing.txt unconditional full lowercase rule:
-        // U+0130 (Latin Capital Letter I with Dot Above) -> U+0069 U+0307.
-        // Unlike PostgreSQL 17 ICU "und-x-icu", .NET string.ToLowerInvariant() preserves U+0130 (1:1 mapping).
-        string expanded = trimmed.Replace("\u0130", "i\u0307", StringComparison.Ordinal);
-        return expanded.ToLowerInvariant().Normalize(NormalizationForm.FormC);
+
+        // 3. ASCII-only lowercase (A-Z -> a-z); all non-ASCII Runes (including astral planes) are preserved unchanged
+        StringBuilder sb = new(trimmed.Length);
+        foreach (Rune rune in trimmed.EnumerateRunes())
+        {
+            int v = rune.Value;
+            if (v is >= 'A' and <= 'Z')
+            {
+                sb.Append((char)(v + 32));
+            }
+            else
+            {
+                sb.Append(rune);
+            }
+        }
+
+        // 4. Unicode NFC normalization (matches PostgreSQL 17 normalize(..., NFC))
+        string normalized = sb.ToString().Normalize(NormalizationForm.FormC);
+
+        // 5. Post-NFC validation and '@' format check (strpos > 1 => IndexOf > 0)
+        ValidateRunes(normalized, nameof(input));
+        if (normalized.IndexOf('@', StringComparison.Ordinal) <= 0)
+        {
+            throw new ArgumentException("AH_PORTAL_EMAIL_INVALID_FORMAT: Email must contain '@' after the first character.", nameof(input));
+        }
+
+        return normalized;
     }
 
-    /// <summary>
-    /// Raw .NET 10 baseline (<c>Trim(' ').ToLowerInvariant().Normalize(FormC)</c>) exposed for diagnostic parity comparison.
-    /// </summary>
-    public static string NormalizeRawDotnetBaseline(string input)
+    private static void ValidateRunes(string value, string paramName)
     {
-        ArgumentNullException.ThrowIfNull(input);
-        return input.Trim(' ').ToLowerInvariant().Normalize(NormalizationForm.FormC);
+        ReadOnlySpan<char> span = value.AsSpan();
+        while (!span.IsEmpty)
+        {
+            OperationStatus status = Rune.DecodeFromUtf16(span, out Rune rune, out int consumed);
+            if (status != OperationStatus.Done)
+            {
+                throw new ArgumentException("AH_PORTAL_EMAIL_INVALID_CODEPOINT: Unpaired UTF-16 surrogate detected.", paramName);
+            }
+
+            int v = rune.Value;
+            if (v <= 0x1F || v is >= 0x7F and <= 0x9F)
+            {
+                throw new ArgumentException($"AH_PORTAL_EMAIL_INVALID_CODEPOINT: Control character U+{v:X4} is forbidden.", paramName);
+            }
+
+            if (v is >= 0xFDD0 and <= 0xFDEF || (v & 0xFFFF) >= 0xFFFE)
+            {
+                throw new ArgumentException($"AH_PORTAL_EMAIL_INVALID_CODEPOINT: Unicode noncharacter U+{v:X4} is forbidden.", paramName);
+            }
+
+            span = span[consumed..];
+        }
     }
 }

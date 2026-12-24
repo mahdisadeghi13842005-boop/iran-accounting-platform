@@ -87,6 +87,7 @@ public sealed class UnicodeParityTests(Pg17TestFixture fx, ITestOutputHelper out
         output.WriteLine($"System.Globalization.Invariant={invMode}");
         output.WriteLine($"CultureInfo.CurrentCulture={CultureInfo.CurrentCulture.Name}");
 
+        Assert.Equal("AH-CANON-EMAIL-V2", CanonicalPortalEmailNormalizer.ContractVersion);
         Assert.False(useNls, "Hard Gate Violation: System.Globalization.UseNls must be false.");
         Assert.False(invMode, "Hard Gate Violation: System.Globalization.Invariant must be false.");
     }
@@ -95,15 +96,29 @@ public sealed class UnicodeParityTests(Pg17TestFixture fx, ITestOutputHelper out
     public async Task Unicode_PG17_ICU_Collation_Version_Matches_Actual_Version()
     {
         await using NpgsqlConnection su = await fx.OpenEdgeSuperuserAsync();
+        await using (NpgsqlCommand cCol = new("""
+            SELECT c.collname, c.collprovider::text, c.collencoding
+            FROM pg_catalog.pg_collation c
+            WHERE c.oid = pg_catalog.to_regcollation('pg_catalog."C"')
+              AND c.collnamespace = 'pg_catalog'::regnamespace;
+            """, su))
+        {
+            await using NpgsqlDataReader r = await cCol.ExecuteReaderAsync();
+            Assert.True(await r.ReadAsync());
+            Assert.Equal("C", r.GetString(0));
+            Assert.Equal("c", r.GetString(1));
+            Assert.Equal(-1, r.GetInt32(2));
+        }
+
         await using NpgsqlCommand cmd = new("""
             SELECT c.collversion, pg_catalog.pg_collation_actual_version(c.oid)
             FROM pg_catalog.pg_collation c
             WHERE c.oid = pg_catalog.to_regcollation('pg_catalog."und-x-icu"');
             """, su);
-        await using NpgsqlDataReader r = await cmd.ExecuteReaderAsync();
-        Assert.True(await r.ReadAsync());
-        string storedVer = r.GetString(0);
-        string actualVer = r.GetString(1);
+        await using NpgsqlDataReader r2 = await cmd.ExecuteReaderAsync();
+        Assert.True(await r2.ReadAsync());
+        string storedVer = r2.GetString(0);
+        string actualVer = r2.GetString(1);
         output.WriteLine($"PG17_COLLVERSION={storedVer}");
         output.WriteLine($"PG17_ACTUAL_COLLVERSION={actualVer}");
         Assert.Equal(storedVer, actualVer);
@@ -113,7 +128,6 @@ public sealed class UnicodeParityTests(Pg17TestFixture fx, ITestOutputHelper out
     [MemberData(nameof(ParityVectors))]
     public async Task Unicode_Byte_For_Byte_Parity_And_Gateway_Assertion_V2(string label, string input)
     {
-        string rawDotnetLower = CanonicalPortalEmailNormalizer.NormalizeRawDotnetBaseline(input);
         string dotnetNorm = CanonicalPortalEmailNormalizer.Normalize(input);
         byte[] dotnetBytes = Encoding.UTF8.GetBytes(dotnetNorm);
         byte[] dotnetSha = SHA256.HashData(dotnetBytes);
@@ -130,7 +144,7 @@ public sealed class UnicodeParityTests(Pg17TestFixture fx, ITestOutputHelper out
         byte[] dotnetMac = Pg17TestFixture.ComputeGatewayAssertionV2Mac(Pg17TestFixture.WsA, dotnetNorm, $"uni-{label}", iat, exp);
         byte[] pgMac = Pg17TestFixture.ComputeGatewayAssertionV2Mac(Pg17TestFixture.WsA, pgNorm, $"uni-{label}", iat, exp);
 
-        output.WriteLine($"VECTOR={label} | rawDotnet={rawDotnetLower} | canonicalDotnetHex={Convert.ToHexStringLower(dotnetBytes)} | pgHex={Convert.ToHexStringLower(pgBytes)} | shaMatch={dotnetSha.SequenceEqual(pgSha)} | macMatch={dotnetMac.SequenceEqual(pgMac)}");
+        output.WriteLine($"VECTOR={label} | canonicalDotnetHex={Convert.ToHexStringLower(dotnetBytes)} | pgHex={Convert.ToHexStringLower(pgBytes)} | shaMatch={dotnetSha.SequenceEqual(pgSha)} | macMatch={dotnetMac.SequenceEqual(pgMac)}");
 
         Assert.True(dotnetBytes.SequenceEqual(pgBytes),
             $"Unicode parity mismatch on '{label}': dotnet={Convert.ToHexStringLower(dotnetBytes)}, pg={Convert.ToHexStringLower(pgBytes)}");
@@ -156,19 +170,69 @@ public sealed class UnicodeParityTests(Pg17TestFixture fx, ITestOutputHelper out
 
         List<(string Label, string Input)> specials = BuildSpecialAndCombiningVectors();
         entries.AddRange(specials);
+        Assert.Equal(63529, entries.Count);
 
-        List<string> canonicalMismatches = [];
-        List<string> rawBaselineMismatches = [];
+        List<(string Label, string Input, string DotnetNorm)> validEntries = new(63500);
+        List<(string Label, string Input, string ErrCode)> rejectedEntries = new(80);
+        List<string> mismatches = [];
 
-        const int batchSize = 4000;
-        await using NpgsqlConnection su = await fx.OpenEdgeSuperuserAsync();
-        for (int offset = 0; offset < entries.Count; offset += batchSize)
+        foreach ((string label, string input) in entries)
         {
-            int count = Math.Min(batchSize, entries.Count - offset);
+            try
+            {
+                string dotnetNorm = CanonicalPortalEmailNormalizer.Normalize(input);
+                validEntries.Add((label, input, dotnetNorm));
+            }
+            catch (ArgumentException ex)
+            {
+                string expectedErr = ex.Message.Contains("AH_PORTAL_EMAIL_INVALID_FORMAT", StringComparison.Ordinal)
+                    ? "AH_PORTAL_EMAIL_INVALID_FORMAT"
+                    : "AH_PORTAL_EMAIL_INVALID_CODEPOINT";
+                rejectedEntries.Add((label, input, expectedErr));
+            }
+        }
+
+        await using NpgsqlConnection su = await fx.OpenEdgeSuperuserAsync();
+
+        // 1. Verify ALL rejected entries are symmetrically rejected by PG 17.12 with ERRCODE 22023 and matching error code
+        int symmetricCodepointRejected = 0;
+        int symmetricFormatRejected = 0;
+        foreach ((string label, string input, string expectedErr) in rejectedEntries)
+        {
+            try
+            {
+                await using NpgsqlCommand cmd = new("SELECT edge_security.normalize_portal_email(@e)", su);
+                cmd.Parameters.AddWithValue("e", input);
+                object? res = await cmd.ExecuteScalarAsync();
+                mismatches.Add($"ASYMMETRIC_ACCEPT | {label} | dotnetErr={expectedErr} | pgReturned={res}");
+            }
+            catch (PostgresException ex) when (ex.SqlState == "22023" && ex.MessageText.Contains(expectedErr, StringComparison.Ordinal))
+            {
+                if (expectedErr == "AH_PORTAL_EMAIL_INVALID_CODEPOINT")
+                {
+                    symmetricCodepointRejected++;
+                }
+                else
+                {
+                    symmetricFormatRejected++;
+                }
+            }
+            catch (PostgresException ex)
+            {
+                mismatches.Add($"REJECT_CODE_MISMATCH | {label} | expected={expectedErr} | pgSqlState={ex.SqlState} | pgMsg={ex.MessageText}");
+            }
+        }
+
+        // 2. Verify ALL valid entries byte-for-byte UTF-8 and SHA-256 against PG 17.12 in chunked batches
+        int validParity = 0;
+        const int batchSize = 4000;
+        for (int offset = 0; offset < validEntries.Count; offset += batchSize)
+        {
+            int count = Math.Min(batchSize, validEntries.Count - offset);
             string[] batch = new string[count];
             for (int i = 0; i < count; i++)
             {
-                batch[i] = entries[offset + i].Input;
+                batch[i] = validEntries[offset + i].Input;
             }
 
             string[] pgResults = new string[count];
@@ -190,38 +254,19 @@ public sealed class UnicodeParityTests(Pg17TestFixture fx, ITestOutputHelper out
 
             for (int i = 0; i < count; i++)
             {
-                (string label, string input) = entries[offset + i];
-                string pgNorm = pgResults[i];
-                byte[] pgBytes = Encoding.UTF8.GetBytes(pgNorm);
+                (string label, string input, string dotnetNorm) = validEntries[offset + i];
+                byte[] dotnetBytes = Encoding.UTF8.GetBytes(dotnetNorm);
+                byte[] dotnetSha = SHA256.HashData(dotnetBytes);
+                byte[] pgBytes = Encoding.UTF8.GetBytes(pgResults[i]);
                 byte[] pgSha = SHA256.HashData(pgBytes);
 
-                try
+                if (dotnetBytes.SequenceEqual(pgBytes) && dotnetSha.SequenceEqual(pgSha))
                 {
-                    string rawDotnet = CanonicalPortalEmailNormalizer.NormalizeRawDotnetBaseline(input);
-                    byte[] rawBytes = Encoding.UTF8.GetBytes(rawDotnet);
-                    if (!rawBytes.SequenceEqual(pgBytes))
-                    {
-                        rawBaselineMismatches.Add($"RAW_DIFF | {label} | in={Convert.ToHexStringLower(Encoding.UTF8.GetBytes(input))} | rawDotnet={Convert.ToHexStringLower(rawBytes)} | pg={Convert.ToHexStringLower(pgBytes)}");
-                    }
+                    validParity++;
                 }
-                catch (ArgumentException ex)
+                else
                 {
-                    rawBaselineMismatches.Add($"RAW_THROW | {label} | in={Convert.ToHexStringLower(Encoding.UTF8.GetBytes(input))} | err={ex.Message} | pg={Convert.ToHexStringLower(pgBytes)}");
-                }
-
-                try
-                {
-                    string canonDotnet = CanonicalPortalEmailNormalizer.Normalize(input);
-                    byte[] canonBytes = Encoding.UTF8.GetBytes(canonDotnet);
-                    byte[] canonSha = SHA256.HashData(canonBytes);
-                    if (!canonBytes.SequenceEqual(pgBytes) || !canonSha.SequenceEqual(pgSha))
-                    {
-                        canonicalMismatches.Add($"CANON_DIFF | {label} | in={Convert.ToHexStringLower(Encoding.UTF8.GetBytes(input))} | canonDotnet={Convert.ToHexStringLower(canonBytes)} | pg={Convert.ToHexStringLower(pgBytes)}");
-                    }
-                }
-                catch (ArgumentException ex)
-                {
-                    canonicalMismatches.Add($"CANON_THROW | {label} | in={Convert.ToHexStringLower(Encoding.UTF8.GetBytes(input))} | err={ex.Message} | pg={Convert.ToHexStringLower(pgBytes)}");
+                    mismatches.Add($"CANON_DIFF | {label} | in={Convert.ToHexStringLower(Encoding.UTF8.GetBytes(input))} | dotnet={Convert.ToHexStringLower(dotnetBytes)} | pg={Convert.ToHexStringLower(pgBytes)}");
                 }
             }
         }
@@ -229,18 +274,225 @@ public sealed class UnicodeParityTests(Pg17TestFixture fx, ITestOutputHelper out
         output.WriteLine($"BMP_SCANNED={bmpCount}");
         output.WriteLine($"SPECIAL_AND_COMBINING_SCANNED={specials.Count}");
         output.WriteLine($"TOTAL_SCANNED={entries.Count}");
-        output.WriteLine($"RAW_DOTNET_BASELINE_MISMATCH_COUNT={rawBaselineMismatches.Count}");
-        foreach (string line in rawBaselineMismatches)
-        {
-            output.WriteLine(line);
-        }
-        output.WriteLine($"CANONICAL_MISMATCH_COUNT={canonicalMismatches.Count}");
-        foreach (string line in canonicalMismatches)
+        output.WriteLine($"SYMMETRIC_CODEPOINT_REJECTED={symmetricCodepointRejected}");
+        output.WriteLine($"SYMMETRIC_FORMAT_REJECTED={symmetricFormatRejected}");
+        output.WriteLine($"SYMMETRIC_REJECTED_TOTAL={symmetricCodepointRejected + symmetricFormatRejected}");
+        output.WriteLine($"VALID_PARITY={validParity}");
+        output.WriteLine($"CANONICAL_MISMATCH_COUNT={mismatches.Count}");
+        foreach (string line in mismatches)
         {
             output.WriteLine(line);
         }
 
-        Assert.True(canonicalMismatches.Count == 0,
-            $"Canonical parity gate failed: {canonicalMismatches.Count} mismatch(es) found:\n{string.Join('\n', canonicalMismatches)}");
+        Assert.Equal(67, symmetricCodepointRejected);
+        Assert.Equal(1, symmetricFormatRejected); // U+0040 -> "@@example.com" (strpos = 1)
+        Assert.Equal(63461, validParity);
+        Assert.True(mismatches.Count == 0,
+            $"AH-CANON-EMAIL-V2 parity gate failed: {mismatches.Count} mismatch(es):\n{string.Join('\n', mismatches)}");
+    }
+
+    [Fact]
+    public async Task Unicode_C0_Controls_And_All_17_Plane_66_Noncharacters_Symmetric_Rejection()
+    {
+        await using NpgsqlConnection su = await fx.OpenEdgeSuperuserAsync();
+        int c0Rejected = 0;
+        int noncharRejected = 0;
+
+        // 1. U+0000 (NUL): rejected by .NET normalizer AND PostgreSQL UTF-8 string protocol
+        string nulEmail = "\0@example.com";
+        Assert.Throws<ArgumentException>(() => CanonicalPortalEmailNormalizer.Normalize(nulEmail));
+        Exception nulPgEx = await Record.ExceptionAsync(async () =>
+        {
+            await using NpgsqlCommand cmd = new("SELECT edge_security.normalize_portal_email(@e)", su);
+            cmd.Parameters.AddWithValue("e", nulEmail);
+            await cmd.ExecuteScalarAsync();
+        });
+        Assert.NotNull(nulPgEx);
+        c0Rejected++;
+
+        // 2. Remaining 31 C0 controls (U+0001..U+001F): rejected by .NET, PG function (22023), and ck_e2_email_normalized (23514)
+        for (int cp = 0x0001; cp <= 0x001F; cp++)
+        {
+            string val = $"{char.ConvertFromUtf32(cp)}@example.com";
+            await AssertSymmetricRejectAndCheckAsync(su, $"U+{cp:X4}", val);
+            c0Rejected++;
+        }
+
+        // 3. All 66 Unicode noncharacters across all 17 planes
+        List<int> nonchars = new(66);
+        for (int cp = 0xFDD0; cp <= 0xFDEF; cp++)
+        {
+            nonchars.Add(cp);
+        }
+        for (int plane = 0; plane <= 16; plane++)
+        {
+            nonchars.Add((plane << 16) | 0xFFFE);
+            nonchars.Add((plane << 16) | 0xFFFF);
+        }
+        Assert.Equal(66, nonchars.Count);
+
+        foreach (int cp in nonchars)
+        {
+            string val = $"{char.ConvertFromUtf32(cp)}@example.com";
+            await AssertSymmetricRejectAndCheckAsync(su, $"U+{cp:X4}", val);
+            noncharRejected++;
+        }
+
+        output.WriteLine($"C0_SYMMETRIC_REJECTED={c0Rejected}/32");
+        output.WriteLine($"NONCHARACTER_17_PLANES_SYMMETRIC_REJECTED={noncharRejected}/66");
+        output.WriteLine($"TOTAL_SYMMETRIC_REJECTED={c0Rejected + noncharRejected}/98");
+        Assert.Equal(32, c0Rejected);
+        Assert.Equal(66, noncharRejected);
+    }
+
+    [Fact]
+    public async Task Unicode_Astral_Plane_Runes_And_UTF8_Boundaries_Parity()
+    {
+        // 1. Unpaired UTF-16 surrogates strictly rejected by .NET Rune validation
+        foreach (string bad in new[] { "\uD800@example.com", "\uDC00@example.com", "\uDC00\uD800@example.com" })
+        {
+            Assert.Throws<ArgumentException>(() => CanonicalPortalEmailNormalizer.Normalize(bad));
+        }
+
+        // 2. Valid 4-byte UTF-8 astral-plane Runes (preserved unchanged, mixed ASCII uppercased)
+        (string Label, string Input)[] astralVectors =
+        [
+            ("Deseret_Cap_10400", "\U00010400@Example.COM"),
+            ("Deseret_Small_10428", "\U00010428@example.com"),
+            ("Osage_Cap_104B0", "\U000104B0@Example.COM"),
+            ("Osage_Small_104D8", "\U000104D8@example.com"),
+            ("Adlam_Cap_1E900", "\U0001E900@Example.COM"),
+            ("Adlam_Small_1E922", "\U0001E922@example.com"),
+            ("Math_Bold_A_1D400", "\U0001D400@Example.COM"),
+            ("Musical_1D15E", "\U0001D15E@example.com"),
+            ("Emoji_Grin_1F600", "\U0001F600@example.com"),
+            ("Emoji_ZWJ_Tech", "\U0001F468\u200D\U0001F4BB@Example.COM"),
+            ("Emoji_SkinTone_ZWJ", "\U0001F469\U0001F3FD\u200D\U0001F4BB@example.com"),
+            ("Plane16_LastValid_10FFFD", "\U0010FFFD@Example.COM"),
+            ("Mixed_Astral_ASCII", "  A\U00010400Z\U0001E900@Example.IR  ")
+        ];
+
+        await using NpgsqlConnection su = await fx.OpenEdgeSuperuserAsync();
+        int mismatches = 0;
+        foreach ((string label, string input) in astralVectors)
+        {
+            string dn = CanonicalPortalEmailNormalizer.Normalize(input);
+            byte[] dnBytes = Encoding.UTF8.GetBytes(dn);
+            byte[] dnSha = SHA256.HashData(dnBytes);
+
+            await using NpgsqlCommand cmd = new("SELECT edge_security.normalize_portal_email(@e)", su);
+            cmd.Parameters.AddWithValue("e", input);
+            string pg = Convert.ToString(await cmd.ExecuteScalarAsync(), CultureInfo.InvariantCulture)!;
+            byte[] pgBytes = Encoding.UTF8.GetBytes(pg);
+            byte[] pgSha = SHA256.HashData(pgBytes);
+
+            bool ok = dnBytes.SequenceEqual(pgBytes) && dnSha.SequenceEqual(pgSha);
+            output.WriteLine($"ASTRAL={label} | ok={ok} | hex={Convert.ToHexStringLower(dnBytes)}");
+            if (!ok)
+            {
+                mismatches++;
+            }
+        }
+
+        output.WriteLine($"ASTRAL_SCANNED={astralVectors.Length} | MISMATCH={mismatches}");
+        Assert.Equal(0, mismatches);
+    }
+
+    [Fact]
+    public async Task Unicode_NFC_Independent_Parity_DotNet10_Vs_Postgres17()
+    {
+        // Strictly ZERO ASCII uppercase letters (A..Z) to isolate Unicode NFC parity from ASCII lowercase
+        (string Label, string Input)[] nfcVectors =
+        [
+            ("Latin_NFD_e_acute", "e\u0301@ایران.ایران"),
+            ("Latin_NFC_e_acute", "\u00E9@ایران.ایران"),
+            ("Latin_NFD_a_ring", "a\u030A@ایران.ایران"),
+            ("Latin_NFD_n_tilde", "n\u0303@ایران.ایران"),
+            ("Latin_Multi_o_circ_dotbelow", "o\u0302\u0323@ایران.ایران"),
+            ("Latin_Multi_o_dotbelow_circ", "o\u0323\u0302@ایران.ایران"),
+            ("Greek_Polytonic_Alpha_NFD", "\u03B1\u0313\u0301@ایران.ایران"),
+            ("Greek_Polytonic_Alpha_NFC", "\u1F04@ایران.ایران"),
+            ("Greek_Omega_Iota_Subscript", "\u03C9\u0345@ایران.ایران"),
+            ("Hangul_Jamo_Han_NFD", "\u1112\u1161\u11AB@ایران.ایران"),
+            ("Hangul_Syllable_Han_NFC", "\uD55C@ایران.ایران"),
+            ("Hangul_Jamo_Gak_NFD", "\u1100\u1161\u1100@ایران.ایران"),
+            ("Persian_Alef_Hamza_Above", "\u0627\u0654\u0645@ایران.ایران"),
+            ("Persian_Heh_Hamza_Above", "\u0647\u0654@ایران.ایران"),
+            ("Persian_Yeh_Hamza_Above", "\u06CC\u0654@ایران.ایران"),
+            ("Astral_Musical_1D15E_NFD", "\U0001D157\U0001D165@ایران.ایران"),
+            ("Astral_Musical_1D15E_NFC", "\U0001D15E@ایران.ایران"),
+            ("Astral_Musical_1D15F_NFD", "\U0001D158\U0001D165@ایران.ایران"),
+            ("Astral_Musical_1D15F_NFC", "\U0001D15F@ایران.ایران")
+        ];
+
+        // Assert zero ASCII A..Z letters exist in any input
+        foreach ((string label, string input) in nfcVectors)
+        {
+            Assert.DoesNotContain(input, ch => ch is >= 'A' and <= 'Z');
+            Assert.NotNull(label);
+        }
+
+        await using NpgsqlConnection su = await fx.OpenEdgeSuperuserAsync();
+        int mismatches = 0;
+        foreach ((string label, string input) in nfcVectors)
+        {
+            string dn = CanonicalPortalEmailNormalizer.Normalize(input);
+            byte[] dnBytes = Encoding.UTF8.GetBytes(dn);
+            byte[] dnSha = SHA256.HashData(dnBytes);
+
+            await using NpgsqlCommand cmd = new("SELECT edge_security.normalize_portal_email(@e)", su);
+            cmd.Parameters.AddWithValue("e", input);
+            string pg = Convert.ToString(await cmd.ExecuteScalarAsync(), CultureInfo.InvariantCulture)!;
+            byte[] pgBytes = Encoding.UTF8.GetBytes(pg);
+            byte[] pgSha = SHA256.HashData(pgBytes);
+
+            bool ok = dnBytes.SequenceEqual(pgBytes) && dnSha.SequenceEqual(pgSha);
+            output.WriteLine($"NFC={label} | ok={ok} | hex={Convert.ToHexStringLower(dnBytes)}");
+            if (!ok)
+            {
+                mismatches++;
+            }
+        }
+
+        // Verify NFD/NFC pairs converge identically
+        Assert.Equal(
+            CanonicalPortalEmailNormalizer.Normalize("\U0001D157\U0001D165@ایران.ایران"),
+            CanonicalPortalEmailNormalizer.Normalize("\U0001D15E@ایران.ایران"));
+        Assert.Equal(
+            CanonicalPortalEmailNormalizer.Normalize("\u1112\u1161\u11AB@ایران.ایران"),
+            CanonicalPortalEmailNormalizer.Normalize("\uD55C@ایران.ایران"));
+
+        output.WriteLine($"NFC_SCANNED={nfcVectors.Length} | MISMATCH={mismatches}");
+        Assert.Equal(0, mismatches);
+    }
+
+    private static async Task AssertSymmetricRejectAndCheckAsync(NpgsqlConnection su, string label, string val)
+    {
+        Assert.Throws<ArgumentException>(() => CanonicalPortalEmailNormalizer.Normalize(val));
+
+        PostgresException fnEx = await Assert.ThrowsAsync<PostgresException>(async () =>
+        {
+            await using NpgsqlCommand cmd = new("SELECT edge_security.normalize_portal_email(@e)", su);
+            cmd.Parameters.AddWithValue("e", val);
+            await cmd.ExecuteScalarAsync();
+        });
+        Assert.True(fnEx.SqlState == "22023" && fnEx.MessageText.Contains("AH_PORTAL_EMAIL_INVALID_CODEPOINT", StringComparison.Ordinal),
+            $"{label}: expected 22023 AH_PORTAL_EMAIL_INVALID_CODEPOINT, got {fnEx.SqlState} {fnEx.MessageText}");
+
+        PostgresException ckEx = await Assert.ThrowsAsync<PostgresException>(async () =>
+        {
+            await using NpgsqlCommand ins = new("""
+                INSERT INTO edge_identity.portal_user_credentials(
+                    id, workspace_id, local_user_id, email_normalized, password_hash, role_id, display_name_fa
+                ) VALUES (@id, @ws, @lu, @em, 'h', @r, 'تست');
+                """, su);
+            ins.Parameters.AddWithValue("id", Guid.NewGuid());
+            ins.Parameters.AddWithValue("ws", Pg17TestFixture.WsA);
+            ins.Parameters.AddWithValue("lu", Guid.NewGuid());
+            ins.Parameters.AddWithValue("em", val);
+            ins.Parameters.AddWithValue("r", Pg17TestFixture.EdgeRolePortalA);
+            await ins.ExecuteNonQueryAsync();
+        });
+        Assert.Equal("23514", ckEx.SqlState);
     }
 }

@@ -1,4 +1,4 @@
--- CloudEdge Migration E0001 (R1.9): Pre-flight UTF8 & und-x-icu validation, extensions, meta & 5 _internal_* tables
+-- CloudEdge Migration E0001 (R1.9 + AH-CANON-EMAIL-V2): Pre-flight UTF8 & pg_catalog."C" validation, extensions, meta & 5 _internal_* tables
 -- Zero top-level transaction control statements.
 
 DO $$
@@ -7,32 +7,31 @@ DECLARE
     v_coll_oid oid;
     v_valid boolean := false;
 BEGIN
-    -- 1. Database encoding must strictly be UTF8
+    -- 1. Database encoding must strictly be UTF8 (required for normalize(..., NFC))
     v_enc := pg_catalog.getdatabaseencoding();
     IF v_enc IS DISTINCT FROM 'UTF8' THEN
         RAISE EXCEPTION 'AH_EDGE_ENCODING_NOT_UTF8: got %', v_enc USING ERRCODE = '22023';
     END IF;
 
-    -- 2. Resolve exact OID of pg_catalog."und-x-icu"
-    v_coll_oid := pg_catalog.to_regcollation('pg_catalog."und-x-icu"');
+    -- 2. Resolve exact OID of pg_catalog."C" (AH-CANON-EMAIL-V2 deterministic ASCII-only lowercase collation)
+    v_coll_oid := pg_catalog.to_regcollation('pg_catalog."C"');
     IF v_coll_oid IS NULL THEN
-        RAISE EXCEPTION 'AH_EDGE_ICU_COLLATION_MISSING: pg_catalog."und-x-icu" not found' USING ERRCODE = '22023';
+        RAISE EXCEPTION 'AH_EDGE_C_COLLATION_MISMATCH: pg_catalog."C" not found' USING ERRCODE = '22023';
     END IF;
 
-    -- 3. Validate all 5 catalog invariants on that exact OID
+    -- 3. Validate exact catalog invariants on that OID
     SELECT EXISTS (
         SELECT 1
         FROM pg_catalog.pg_collation c
         WHERE c.oid = v_coll_oid
           AND c.collnamespace = 'pg_catalog'::regnamespace
-          AND c.collname = 'und-x-icu'
-          AND c.collprovider = 'i'
-          AND c.colllocale = 'und'
-          AND c.collencoding IN (-1, pg_catalog.pg_char_to_encoding('UTF8'))
+          AND c.collname = 'C'
+          AND c.collprovider = 'c'
+          AND c.collencoding = -1
     ) INTO v_valid;
 
     IF NOT v_valid THEN
-        RAISE EXCEPTION 'AH_EDGE_ICU_COLLATION_INVALID: pg_catalog."und-x-icu" (oid=%) failed catalog invariants', v_coll_oid
+        RAISE EXCEPTION 'AH_EDGE_C_COLLATION_MISMATCH: pg_catalog."C" (oid=%) failed catalog invariants', v_coll_oid
             USING ERRCODE = '22023';
     END IF;
 END

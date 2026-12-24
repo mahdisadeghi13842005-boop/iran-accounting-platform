@@ -164,14 +164,33 @@ BEGIN
 END;
 $$;
 
+-- AH-CANON-EMAIL-V2 (Accountant Hub internal identity policy — Choice B: ASCII-only lowercase + Unicode NFC; NOT an RFC 6531 mandate)
 CREATE OR REPLACE FUNCTION edge_security.normalize_portal_email(p_email text)
 RETURNS text
-LANGUAGE sql
+LANGUAGE plpgsql
 IMMUTABLE
 SECURITY INVOKER
 SET search_path = pg_catalog
 AS $$
-    SELECT normalize(pg_catalog.lower(pg_catalog.btrim(p_email, ' ') COLLATE pg_catalog."und-x-icu"), NFC);
+DECLARE
+    v_email_norm text;
+BEGIN
+    IF p_email IS NULL OR p_email = '' THEN
+        RAISE EXCEPTION 'AH_PORTAL_EMAIL_INVALID_CODEPOINT' USING ERRCODE = '22023';
+    END IF;
+    IF p_email ~ U&'[\0001-\001F\007F-\009F\FDD0-\FDEF\FFFE\FFFF\+01FFFE-\+01FFFF\+02FFFE-\+02FFFF\+03FFFE-\+03FFFF\+04FFFE-\+04FFFF\+05FFFE-\+05FFFF\+06FFFE-\+06FFFF\+07FFFE-\+07FFFF\+08FFFE-\+08FFFF\+09FFFE-\+09FFFF\+0AFFFE-\+0AFFFF\+0BFFFE-\+0BFFFF\+0CFFFE-\+0CFFFF\+0DFFFE-\+0DFFFF\+0EFFFE-\+0EFFFF\+0FFFFE-\+0FFFFF\+10FFFE-\+10FFFF]' THEN
+        RAISE EXCEPTION 'AH_PORTAL_EMAIL_INVALID_CODEPOINT' USING ERRCODE = '22023';
+    END IF;
+    -- Exact AH-CANON-EMAIL-V2 formula (NO pg_catalog. prefix on normalize)
+    v_email_norm := normalize(pg_catalog.lower(pg_catalog.btrim(p_email, ' ') COLLATE pg_catalog."C"), NFC);
+    IF v_email_norm ~ U&'[\0001-\001F\007F-\009F\FDD0-\FDEF\FFFE\FFFF\+01FFFE-\+01FFFF\+02FFFE-\+02FFFF\+03FFFE-\+03FFFF\+04FFFE-\+04FFFF\+05FFFE-\+05FFFF\+06FFFE-\+06FFFF\+07FFFE-\+07FFFF\+08FFFE-\+08FFFF\+09FFFE-\+09FFFF\+0AFFFE-\+0AFFFF\+0BFFFE-\+0BFFFF\+0CFFFE-\+0CFFFF\+0DFFFE-\+0DFFFF\+0EFFFE-\+0EFFFF\+0FFFFE-\+0FFFFF\+10FFFE-\+10FFFF]' THEN
+        RAISE EXCEPTION 'AH_PORTAL_EMAIL_INVALID_CODEPOINT' USING ERRCODE = '22023';
+    END IF;
+    IF pg_catalog.strpos(v_email_norm, '@') <= 1 THEN
+        RAISE EXCEPTION 'AH_PORTAL_EMAIL_INVALID_FORMAT' USING ERRCODE = '22023';
+    END IF;
+    RETURN v_email_norm;
+END;
 $$;
 
 CREATE OR REPLACE FUNCTION edge_security.secure_bytea_equals(p_a bytea, p_b bytea)
@@ -904,8 +923,20 @@ BEGIN
         RAISE EXCEPTION 'AH_ASSERTION_KEY_INVALID' USING ERRCODE = '28000';
     END IF;
 
-    -- Exact R1.9 canonical normalization (NO pg_catalog. prefix on normalize)
-    v_email_norm := normalize(pg_catalog.lower(pg_catalog.btrim(p_email, ' ') COLLATE pg_catalog."und-x-icu"), NFC);
+    -- AH-CANON-EMAIL-V2: Reject C0/C1 & all 66 Unicode noncharacters across 17 planes, then ASCII-only lowercase + NFC (NO pg_catalog. prefix on normalize)
+    IF p_email IS NULL OR p_email = '' THEN
+        RAISE EXCEPTION 'AH_PORTAL_EMAIL_INVALID_CODEPOINT' USING ERRCODE = '22023';
+    END IF;
+    IF p_email ~ U&'[\0001-\001F\007F-\009F\FDD0-\FDEF\FFFE\FFFF\+01FFFE-\+01FFFF\+02FFFE-\+02FFFF\+03FFFE-\+03FFFF\+04FFFE-\+04FFFF\+05FFFE-\+05FFFF\+06FFFE-\+06FFFF\+07FFFE-\+07FFFF\+08FFFE-\+08FFFF\+09FFFE-\+09FFFF\+0AFFFE-\+0AFFFF\+0BFFFE-\+0BFFFF\+0CFFFE-\+0CFFFF\+0DFFFE-\+0DFFFF\+0EFFFE-\+0EFFFF\+0FFFFE-\+0FFFFF\+10FFFE-\+10FFFF]' THEN
+        RAISE EXCEPTION 'AH_PORTAL_EMAIL_INVALID_CODEPOINT' USING ERRCODE = '22023';
+    END IF;
+    v_email_norm := normalize(pg_catalog.lower(pg_catalog.btrim(p_email, ' ') COLLATE pg_catalog."C"), NFC);
+    IF v_email_norm ~ U&'[\0001-\001F\007F-\009F\FDD0-\FDEF\FFFE\FFFF\+01FFFE-\+01FFFF\+02FFFE-\+02FFFF\+03FFFE-\+03FFFF\+04FFFE-\+04FFFF\+05FFFE-\+05FFFF\+06FFFE-\+06FFFF\+07FFFE-\+07FFFF\+08FFFE-\+08FFFF\+09FFFE-\+09FFFF\+0AFFFE-\+0AFFFF\+0BFFFE-\+0BFFFF\+0CFFFE-\+0CFFFF\+0DFFFE-\+0DFFFF\+0EFFFE-\+0EFFFF\+0FFFFE-\+0FFFFF\+10FFFE-\+10FFFF]' THEN
+        RAISE EXCEPTION 'AH_PORTAL_EMAIL_INVALID_CODEPOINT' USING ERRCODE = '22023';
+    END IF;
+    IF pg_catalog.strpos(v_email_norm, '@') <= 1 THEN
+        RAISE EXCEPTION 'AH_PORTAL_EMAIL_INVALID_FORMAT' USING ERRCODE = '22023';
+    END IF;
     v_email_sha := pg_catalog.sha256(pg_catalog.convert_to(v_email_norm, 'UTF8'));
 
     -- 7 non-NULL canonical fields under AH-CANON-V1 domain GATEWAY_WS_ASSERTION_V2

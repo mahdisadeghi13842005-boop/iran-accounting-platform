@@ -101,8 +101,11 @@ CREATE TABLE IF NOT EXISTS edge_identity.portal_user_credentials (
     locked_until timestamptz,
     last_login_at timestamptz,
     updated_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    -- AH-CANON-EMAIL-V2 (Accountant Hub internal identity policy — Choice B: ASCII-only lowercase + Unicode NFC; NOT an RFC 6531 mandate)
+    -- Rejects C0 (U+0001..U+001F), DEL/C1 (U+007F..U+009F), and ALL 66 Unicode noncharacters across all 17 planes.
     CONSTRAINT ck_e2_email_normalized CHECK (
-        email_normalized = normalize(pg_catalog.lower(pg_catalog.btrim(email_normalized, ' ') COLLATE pg_catalog."und-x-icu"), NFC)
+        email_normalized !~ U&'[\0001-\001F\007F-\009F\FDD0-\FDEF\FFFE\FFFF\+01FFFE-\+01FFFF\+02FFFE-\+02FFFF\+03FFFE-\+03FFFF\+04FFFE-\+04FFFF\+05FFFE-\+05FFFF\+06FFFE-\+06FFFF\+07FFFE-\+07FFFF\+08FFFE-\+08FFFF\+09FFFE-\+09FFFF\+0AFFFE-\+0AFFFF\+0BFFFE-\+0BFFFF\+0CFFFE-\+0CFFFF\+0DFFFE-\+0DFFFF\+0EFFFE-\+0EFFFF\+0FFFFE-\+0FFFFF\+10FFFE-\+10FFFF]'
+        AND email_normalized = normalize(pg_catalog.lower(pg_catalog.btrim(email_normalized, ' ') COLLATE pg_catalog."C"), NFC)
         AND pg_catalog.strpos(email_normalized, '@') > 1
     ),
     CONSTRAINT uq_e2_ws_id UNIQUE (workspace_id, id),
