@@ -2171,15 +2171,14 @@ CREATE TRIGGER trg_cashflow_events_before
     EXECUTE FUNCTION core.guard_cashflow_events_before();
 
 -- P0.2: Deferred dual-currency allocation reconciliation (active set excludes superseded AMENDMENTs)
-CREATE OR REPLACE FUNCTION core.assert_cashflow_allocations_match_deferred()
-RETURNS trigger
+CREATE OR REPLACE FUNCTION core.assert_cashflow_event_sum_for_id(p_ev_id uuid)
+RETURNS void
 LANGUAGE plpgsql
 VOLATILE
 SECURITY INVOKER
 SET search_path = pg_catalog, core
 AS $$
 DECLARE
-    v_ev_id uuid;
     v_ev_status text;
     v_tx_amt numeric(20, 4);
     v_base_amt numeric(20, 4);
@@ -2187,8 +2186,6 @@ DECLARE
     v_sum_base numeric(20, 4);
     v_is_superseded boolean;
 BEGIN
-    v_ev_id := CASE WHEN TG_TABLE_NAME = 'cashflow_events' THEN NEW.id ELSE NEW.cashflow_event_id END;
-
     SELECT e.status, e.tx_amount, e.base_amount,
            EXISTS (
                SELECT 1 FROM core.cashflow_events a
@@ -2199,23 +2196,51 @@ BEGIN
            )
     INTO v_ev_status, v_tx_amt, v_base_amt, v_is_superseded
     FROM core.cashflow_events e
-    WHERE e.id = v_ev_id;
+    WHERE e.id = p_ev_id;
 
     IF NOT FOUND OR v_ev_status <> 'POSTED' OR v_is_superseded THEN
-        RETURN NEW;
+        RETURN;
     END IF;
 
     SELECT COALESCE(SUM(al.tx_amount), 0), COALESCE(SUM(al.base_amount), 0)
     INTO v_sum_tx, v_sum_base
     FROM core.cashflow_event_allocations al
-    WHERE al.cashflow_event_id = v_ev_id;
+    WHERE al.cashflow_event_id = p_ev_id;
 
     IF v_sum_tx <> v_tx_amt OR v_sum_base <> v_base_amt THEN
         RAISE EXCEPTION 'AH_CF_ALLOCATION_MISMATCH: expected tx=% base=%, got tx=% base=%',
             v_tx_amt, v_base_amt, v_sum_tx, v_sum_base
             USING ERRCODE = '23514';
     END IF;
+END;
+$$;
 
+CREATE OR REPLACE FUNCTION core.assert_cashflow_events_alloc_deferred()
+RETURNS trigger
+LANGUAGE plpgsql
+VOLATILE
+SECURITY INVOKER
+SET search_path = pg_catalog, core
+AS $$
+BEGIN
+    PERFORM core.assert_cashflow_event_sum_for_id(NEW.id);
+    RETURN NEW;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION core.assert_cashflow_allocations_match_deferred()
+RETURNS trigger
+LANGUAGE plpgsql
+VOLATILE
+SECURITY INVOKER
+SET search_path = pg_catalog, core
+AS $$
+BEGIN
+    IF TG_OP = 'DELETE' THEN
+        PERFORM core.assert_cashflow_event_sum_for_id(OLD.cashflow_event_id);
+        RETURN OLD;
+    END IF;
+    PERFORM core.assert_cashflow_event_sum_for_id(NEW.cashflow_event_id);
     RETURN NEW;
 END;
 $$;
@@ -2225,7 +2250,7 @@ CREATE CONSTRAINT TRIGGER trg_cf_events_alloc_match
     AFTER INSERT OR UPDATE ON core.cashflow_events
     DEFERRABLE INITIALLY DEFERRED
     FOR EACH ROW
-    EXECUTE FUNCTION core.assert_cashflow_allocations_match_deferred();
+    EXECUTE FUNCTION core.assert_cashflow_events_alloc_deferred();
 
 DROP TRIGGER IF EXISTS trg_cf_alloc_match ON core.cashflow_event_allocations;
 CREATE CONSTRAINT TRIGGER trg_cf_alloc_match
@@ -3136,6 +3161,10 @@ CREATE POLICY p_srctx_companies_sel ON core.companies FOR SELECT TO core_source_
 CREATE POLICY p_srctx_fy_sel ON core.fiscal_years FOR SELECT TO core_source_tx_definer USING (workspace_id = app_security.verify_user_seal_workspace() AND company_id = app_security.verified_company_id());
 CREATE POLICY p_srctx_fp_sel ON core.fiscal_periods FOR SELECT TO core_source_tx_definer USING (workspace_id = app_security.verify_user_seal_workspace() AND company_id = app_security.verified_company_id());
 CREATE POLICY p_srctx_acc_sel ON core.accounts FOR SELECT TO core_source_tx_definer USING (workspace_id = app_security.verify_user_seal_workspace() AND company_id = app_security.verified_company_id());
+-- Enables R1.4 FOR SHARE row lock under FORCE RLS while WITH CHECK (false) blocks ANY actual UPDATE
+CREATE POLICY p_srctx_acc_for_share ON core.accounts FOR UPDATE TO core_source_tx_definer
+    USING (workspace_id = app_security.verify_user_seal_workspace() AND company_id = app_security.verified_company_id())
+    WITH CHECK (false);
 CREATE POLICY p_srctx_adr_sel ON core.account_dimension_rules FOR SELECT TO core_source_tx_definer USING (workspace_id = app_security.verify_user_seal_workspace() AND company_id = app_security.verified_company_id());
 CREATE POLICY p_srctx_ad_sel ON core.analytical_dimensions FOR SELECT TO core_source_tx_definer USING (workspace_id = app_security.verify_user_seal_workspace() AND company_id = app_security.verified_company_id());
 CREATE POLICY p_srctx_curr_sel ON core.currencies FOR SELECT TO core_source_tx_definer USING (app_security.verify_user_seal_workspace() IS NOT NULL);

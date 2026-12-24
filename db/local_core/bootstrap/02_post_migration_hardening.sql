@@ -82,6 +82,7 @@ GRANT EXECUTE ON FUNCTION core.canonicalize_closing_dimensions(jsonb) TO app_run
 GRANT EXECUTE ON FUNCTION core.closing_dimensions_sha256(jsonb) TO app_runtime, core_source_tx_definer, schema_migrator;
 GRANT EXECUTE ON FUNCTION core.source_tx_lock_keys(uuid, text, uuid) TO app_runtime, core_source_tx_definer, schema_migrator;
 GRANT EXECUTE ON FUNCTION core.compute_source_payload_sha256(text) TO app_runtime, core_source_tx_definer;
+GRANT EXECUTE ON FUNCTION core.assert_cashflow_event_sum_for_id(uuid) TO core_source_tx_definer, schema_migrator;
 
 GRANT EXECUTE ON FUNCTION core.gateway_upsert_source_tx_version(uuid, uuid, uuid, text, uuid, integer, uuid, text) TO app_runtime;
 GRANT EXECUTE ON FUNCTION core.gateway_insert_journal_entry(uuid, uuid, uuid, uuid, bigint, date, text, text, text, uuid, numeric, numeric) TO app_runtime;
