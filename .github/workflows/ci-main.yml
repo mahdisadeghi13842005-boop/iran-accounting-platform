@@ -558,12 +558,6 @@ jobs:
           docker exec -i ah-cloud-edge-pg17 psql -U postgres -d cloud_edge_db -v ON_ERROR_STOP=1 \
             < db/cloud_edge/bootstrap/02_edge_post_migration_hardening.sql
 
-          echo "=== Live mTLS sslinfo diagnostic ==="
-          MTLS_DIR="$RUNNER_TEMP/ah-mtls"
-          docker run --rm --network "container:ah-local-core-pg17" \
-            -v "$MTLS_DIR:/mtls:ro" postgres:17 \
-            bash -c "cat /mtls/node-a1.crt /mtls/inter-ca.crt > /tmp/c.crt && cp /mtls/node-a1.key /tmp/c.key && chmod 600 /tmp/c.key && psql \"host=127.0.0.1 port=5432 dbname=local_core_db user=sync_agent_db sslmode=verify-full sslrootcert=/mtls/ca-chain.crt sslcert=/tmp/c.crt sslkey=/tmp/c.key\" -c \"SELECT extensions.ssl_is_used() AS used, extensions.ssl_version() AS ver, extensions.ssl_client_dn() AS dn, extensions.ssl_client_dn_field('commonName') AS cn_field, pg_stat_ssl.client_dn AS stat_dn FROM pg_stat_ssl WHERE pid = pg_backend_pid();\"" 2>&1 || true
-
       - name: Run full PostgreSQL 17 Security Integration Suite (AUDIT, B-01..03, S-01..08, T-01..18)
         shell: bash
         env:

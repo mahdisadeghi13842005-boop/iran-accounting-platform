@@ -386,16 +386,16 @@ AS $$
 DECLARE
     v_ssl boolean;
     v_ver text;
-    v_dn text;
 BEGIN
     v_ssl := extensions.ssl_is_used();
     v_ver := extensions.ssl_version();
-    v_dn := extensions.ssl_client_dn();
 
-    IF NOT COALESCE(v_ssl, false) OR v_ver IS DISTINCT FROM 'TLSv1.3' OR v_dn IS NULL THEN
+    IF NOT COALESCE(v_ssl, false) OR v_ver IS DISTINCT FROM 'TLSv1.3' THEN
         RETURN NULL;
     END IF;
-    RETURN substring(v_dn FROM 'CN=([^,/]+)');
+
+    -- Use ssl_client_dn_field('commonName') because ssl_client_dn() truncates at 63 bytes (NAMEDATALEN-1)
+    RETURN extensions.ssl_client_dn_field('commonName');
 END;
 $$;
 
