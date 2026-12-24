@@ -871,7 +871,7 @@ BEGIN
         RETURN NULL;
     END IF;
 
-    v_cn := pg_catalog.substring(v_dn FROM 'CN=([^,/]+)');
+    v_cn := substring(v_dn FROM 'CN=([^,/]+)');
     RETURN v_cn;
 END;
 $$;

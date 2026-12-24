@@ -267,7 +267,7 @@ BEGIN
         v_out := v_out || pg_catalog.sha256(p_seed || edge_security.uint32_be(v_counter::bigint));
         v_counter := v_counter + 1;
     END LOOP;
-    RETURN pg_catalog.substring(v_out FROM 1 FOR p_mask_len);
+    RETURN substring(v_out FROM 1 FOR p_mask_len);
 END;
 $$;
 
@@ -335,8 +335,8 @@ BEGIN
         RETURN false;
     END IF;
 
-    v_masked_db := pg_catalog.substring(v_em FROM 1 FOR 351);
-    v_h := pg_catalog.substring(v_em FROM 352 FOR 32);
+    v_masked_db := substring(v_em FROM 1 FOR 351);
+    v_h := substring(v_em FROM 352 FOR 32);
     v_db_mask := edge_security.mgf1_sha256(v_h, 351);
 
     -- Byte 0: mask off leftmost 1 bit (0x7F)
@@ -396,7 +396,7 @@ BEGIN
     IF NOT COALESCE(v_ssl, false) OR v_ver IS DISTINCT FROM 'TLSv1.3' OR v_dn IS NULL THEN
         RETURN NULL;
     END IF;
-    RETURN pg_catalog.substring(v_dn FROM 'CN=([^,/]+)');
+    RETURN substring(v_dn FROM 'CN=([^,/]+)');
 END;
 $$;
 
