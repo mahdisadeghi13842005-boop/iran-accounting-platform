@@ -148,3 +148,350 @@ jobs:
 
       - name: Production build check
         run: npm run build
+
+  postgres17-security-gate:
+    name: PostgreSQL 17 Security Gate (Bootstrap, Migrations, mTLS TLSv1.3 + CRL, B/S/T Suite)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 10 SDK (locked by global.json)
+        uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+
+      - name: Generate real Root CA, Intermediate Sync CA, Server/Client certs, and CRL
+        shell: bash
+        run: |
+          set -euo pipefail
+          MTLS_DIR="$RUNNER_TEMP/ah-mtls"
+          mkdir -p "$MTLS_DIR"/{root,inter,crl,pg-local-tls,pg-edge-tls,pg-local-cfg,pg-edge-cfg}
+
+          # Root CA config & key/cert
+          cat > "$MTLS_DIR/root/openssl.cnf" << 'EOF'
+          [ ca ]
+          default_ca = CA_default
+          [ CA_default ]
+          dir               = .
+          database          = $dir/index.txt
+          new_certs_dir     = $dir/newcerts
+          serial            = $dir/serial
+          certificate       = $dir/root-ca.crt
+          private_key       = $dir/root-ca.key
+          default_md        = sha256
+          policy            = policy_anything
+          default_days      = 365
+          [ policy_anything ]
+          commonName        = supplied
+          [ v3_inter_ca ]
+          subjectKeyIdentifier = hash
+          authorityKeyIdentifier = keyid:always,issuer
+          basicConstraints = critical, CA:true, pathlen:0
+          keyUsage = critical, digitalSignature, cRLSign, keyCertSign
+          EOF
+          mkdir -p "$MTLS_DIR/root/newcerts"
+          touch "$MTLS_DIR/root/index.txt"
+          echo "1000" > "$MTLS_DIR/root/serial"
+
+          openssl genrsa -out "$MTLS_DIR/root/root-ca.key" 4096
+          openssl req -x509 -new -nodes -key "$MTLS_DIR/root/root-ca.key" -sha256 -days 3650 \
+            -subj "/CN=AccountantHub Root CA" -out "$MTLS_DIR/root/root-ca.crt"
+
+          # Intermediate Sync CA config & cert
+          cat > "$MTLS_DIR/inter/openssl.cnf" << 'EOF'
+          [ ca ]
+          default_ca = CA_default
+          [ CA_default ]
+          dir               = .
+          database          = $dir/index.txt
+          new_certs_dir     = $dir/newcerts
+          serial            = $dir/serial
+          crlnumber         = $dir/crlnumber
+          certificate       = $dir/inter-ca.crt
+          private_key       = $dir/inter-ca.key
+          default_md        = sha256
+          policy            = policy_anything
+          default_days      = 365
+          default_crl_days  = 30
+          unique_subject    = no
+          [ policy_anything ]
+          commonName        = supplied
+          [ v3_server ]
+          basicConstraints = CA:FALSE
+          keyUsage = critical, digitalSignature, keyEncipherment
+          extendedKeyUsage = serverAuth
+          subjectAltName = DNS:localhost,IP:127.0.0.1
+          [ v3_client ]
+          basicConstraints = CA:FALSE
+          keyUsage = critical, digitalSignature
+          extendedKeyUsage = clientAuth
+          [ crl_ext ]
+          authorityKeyIdentifier = keyid:always
+          EOF
+          mkdir -p "$MTLS_DIR/inter/newcerts"
+          touch "$MTLS_DIR/inter/index.txt"
+          echo "2000" > "$MTLS_DIR/inter/serial"
+          echo "01" > "$MTLS_DIR/inter/crlnumber"
+
+          openssl genrsa -out "$MTLS_DIR/inter/inter-ca.key" 4096
+          openssl req -new -key "$MTLS_DIR/inter/inter-ca.key" \
+            -subj "/CN=AccountantHub Intermediate Sync CA" -out "$MTLS_DIR/inter/inter-ca.csr"
+          (cd "$MTLS_DIR/root" && openssl ca -batch -config openssl.cnf -extensions v3_inter_ca \
+            -in "$MTLS_DIR/inter/inter-ca.csr" -out "$MTLS_DIR/inter/inter-ca.crt")
+
+          # Combined CA chain for PostgreSQL & clients
+          cat "$MTLS_DIR/inter/inter-ca.crt" "$MTLS_DIR/root/root-ca.crt" > "$MTLS_DIR/ca-chain.crt"
+
+          # Server cert (localhost / 127.0.0.1)
+          openssl genrsa -out "$MTLS_DIR/server.key" 2048
+          openssl req -new -key "$MTLS_DIR/server.key" -subj "/CN=localhost" -out "$MTLS_DIR/server.csr"
+          (cd "$MTLS_DIR/inter" && openssl ca -batch -config openssl.cnf -extensions v3_server \
+            -in "$MTLS_DIR/server.csr" -out "$MTLS_DIR/server.crt")
+
+          # Helper to issue valid client cert with exact CN
+          issue_client() {
+            local name="$1"
+            local cn="$2"
+            openssl genrsa -out "$MTLS_DIR/${name}.key" 2048
+            openssl req -new -key "$MTLS_DIR/${name}.key" -subj "/CN=${cn}" -out "$MTLS_DIR/${name}.csr"
+            (cd "$MTLS_DIR/inter" && openssl ca -batch -config openssl.cnf -extensions v3_client \
+              -in "$MTLS_DIR/${name}.csr" -out "$MTLS_DIR/${name}.crt")
+          }
+
+          issue_client "node-a1" "ah-sync-node:11111111-1111-1111-1111-111111111111:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+          issue_client "node-a2" "ah-sync-node:11111111-1111-1111-1111-111111111111:bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+          issue_client "node-a3" "ah-sync-node:11111111-1111-1111-1111-111111111111:cccccccc-cccc-cccc-cccc-cccccccccccc"
+          issue_client "node-b1" "ah-sync-node:22222222-2222-2222-2222-222222222222:dddddddd-dddd-dddd-dddd-dddddddddddd"
+          issue_client "node-revokable" "ah-sync-node:11111111-1111-1111-1111-111111111111:eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee"
+
+          # Expired client cert
+          openssl genrsa -out "$MTLS_DIR/client-expired.key" 2048
+          openssl req -new -key "$MTLS_DIR/client-expired.key" \
+            -subj "/CN=ah-sync-node:11111111-1111-1111-1111-111111111111:ffffffff-ffff-ffff-ffff-ffffffffffff" \
+            -out "$MTLS_DIR/client-expired.csr"
+          (cd "$MTLS_DIR/inter" && openssl ca -batch -config openssl.cnf -extensions v3_client \
+            -startdate 20200101000000Z -enddate 20200102000000Z \
+            -in "$MTLS_DIR/client-expired.csr" -out "$MTLS_DIR/client-expired.crt")
+
+          # Untrusted self-signed client cert
+          openssl genrsa -out "$MTLS_DIR/client-self-signed.key" 2048
+          openssl req -x509 -new -nodes -key "$MTLS_DIR/client-self-signed.key" -sha256 -days 30 \
+            -subj "/CN=ah-sync-node:11111111-1111-1111-1111-111111111111:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa" \
+            -out "$MTLS_DIR/client-self-signed.crt"
+
+          # Initial empty CRL + updated CRL revoking node-revokable
+          (cd "$MTLS_DIR/inter" && openssl ca -batch -config openssl.cnf -gencrl -crlexts crl_ext -out "$MTLS_DIR/crl/ah-sync-revoked.crl")
+          (cd "$MTLS_DIR/inter" && openssl ca -batch -config openssl.cnf -revoke "$MTLS_DIR/node-revokable.crt")
+          (cd "$MTLS_DIR/inter" && openssl ca -batch -config openssl.cnf -gencrl -crlexts crl_ext -out "$MTLS_DIR/ah-sync-revoked-updated.crl")
+          chmod 644 "$MTLS_DIR/crl/ah-sync-revoked.crl" "$MTLS_DIR/ah-sync-revoked-updated.crl"
+
+          # Prepare server TLS dirs with UID 999 (postgres container user) permissions
+          for d in pg-local-tls pg-edge-tls; do
+            cp "$MTLS_DIR/server.crt" "$MTLS_DIR/server.key" "$MTLS_DIR/ca-chain.crt" "$MTLS_DIR/$d/"
+            chmod 644 "$MTLS_DIR/$d/server.crt" "$MTLS_DIR/$d/ca-chain.crt"
+            chmod 600 "$MTLS_DIR/$d/server.key"
+            sudo chown 999:999 "$MTLS_DIR/$d/server.key"
+          done
+
+          # PostgreSQL configs enforcing TLSv1.3 + CA + CRL + clientcert=verify-full + map + hostnossl reject
+          for cfg in pg-local-cfg pg-edge-cfg; do
+            cat > "$MTLS_DIR/$cfg/postgresql.conf" << 'EOF'
+          listen_addresses = '*'
+          port = 5432
+          ssl = on
+          ssl_min_protocol_version = 'TLSv1.3'
+          ssl_cert_file = '/etc/postgresql/tls/server.crt'
+          ssl_key_file = '/etc/postgresql/tls/server.key'
+          ssl_ca_file = '/etc/postgresql/tls/ca-chain.crt'
+          ssl_crl_file = '/etc/postgresql/crl/ah-sync-revoked.crl'
+          wal_level = replica
+          archive_mode = on
+          archive_command = '/bin/true'
+          max_wal_senders = 5
+          hba_file = '/etc/postgresql/pg_hba.conf'
+          ident_file = '/etc/postgresql/pg_ident.conf'
+          EOF
+            cat > "$MTLS_DIR/$cfg/pg_ident.conf" << 'EOF'
+          sync_node_map  /^ah-sync-node:[0-9a-f-]+:[0-9a-f-]+$/  sync_agent_db
+          edge_sync_map  /^ah-sync-node:[0-9a-f-]+:[0-9a-f-]+$/  edge_sync_ingestor
+          EOF
+          done
+
+          cat > "$MTLS_DIR/pg-local-cfg/pg_hba.conf" << 'EOF'
+          local     all        postgres                         trust
+          hostnossl all        sync_agent_db      0.0.0.0/0     reject
+          hostnossl all        sync_agent_db      ::0/0         reject
+          hostssl   all        sync_agent_db      0.0.0.0/0     scram-sha-256 clientcert=verify-full map=sync_node_map
+          hostssl   all        sync_agent_db      ::0/0         scram-sha-256 clientcert=verify-full map=sync_node_map
+          hostssl   all        all                0.0.0.0/0     scram-sha-256
+          hostnossl all        all                0.0.0.0/0     scram-sha-256
+          EOF
+
+          cat > "$MTLS_DIR/pg-edge-cfg/pg_hba.conf" << 'EOF'
+          local     all        postgres                         trust
+          hostnossl all        edge_sync_ingestor 0.0.0.0/0     reject
+          hostnossl all        edge_sync_ingestor ::0/0         reject
+          hostssl   all        edge_sync_ingestor 0.0.0.0/0     scram-sha-256 clientcert=verify-full map=edge_sync_map
+          hostssl   all        edge_sync_ingestor ::0/0         scram-sha-256 clientcert=verify-full map=edge_sync_map
+          hostssl   all        all                0.0.0.0/0     scram-sha-256
+          hostnossl all        all                0.0.0.0/0     scram-sha-256
+          EOF
+
+          # Make test-side client keys readable by runner user
+          chmod 644 "$MTLS_DIR"/*.crt "$MTLS_DIR"/*.key
+
+      - name: Start two independent postgres:17 containers (local_core_db & cloud_edge_db)
+        shell: bash
+        run: |
+          set -euo pipefail
+          MTLS_DIR="$RUNNER_TEMP/ah-mtls"
+          SU_PW="$(openssl rand -hex 20)"
+          echo "::add-mask::$SU_PW"
+          echo "AH_PG_SUPERUSER_PW=$SU_PW" >> "$GITHUB_ENV"
+
+          for role in SCHEMA_MIGRATOR APP_RUNTIME SYNC_AGENT_DB BACKUP_DB EDGE_SCHEMA_MIGRATOR EDGE_PORTAL_RUNTIME EDGE_SYNC_INGESTOR EDGE_BACKUP_DB; do
+            pw="$(openssl rand -hex 20)"
+            echo "::add-mask::$pw"
+            echo "AH_PG_PW_${role}=$pw" >> "$GITHUB_ENV"
+          done
+
+          docker run -d --name ah-local-core-pg17 \
+            -p 127.0.0.1:55432:5432 \
+            -e POSTGRES_DB=local_core_db \
+            -e POSTGRES_PASSWORD="$SU_PW" \
+            -v "$MTLS_DIR/pg-local-tls:/etc/postgresql/tls:ro" \
+            -v "$MTLS_DIR/crl:/etc/postgresql/crl:ro" \
+            -v "$MTLS_DIR/pg-local-cfg/postgresql.conf:/etc/postgresql/postgresql.conf:ro" \
+            -v "$MTLS_DIR/pg-local-cfg/pg_hba.conf:/etc/postgresql/pg_hba.conf:ro" \
+            -v "$MTLS_DIR/pg-local-cfg/pg_ident.conf:/etc/postgresql/pg_ident.conf:ro" \
+            postgres:17 -c config_file=/etc/postgresql/postgresql.conf
+
+          docker run -d --name ah-cloud-edge-pg17 \
+            -p 127.0.0.1:55433:5432 \
+            -e POSTGRES_DB=cloud_edge_db \
+            -e POSTGRES_PASSWORD="$SU_PW" \
+            -v "$MTLS_DIR/pg-edge-tls:/etc/postgresql/tls:ro" \
+            -v "$MTLS_DIR/crl:/etc/postgresql/crl:ro" \
+            -v "$MTLS_DIR/pg-edge-cfg/postgresql.conf:/etc/postgresql/postgresql.conf:ro" \
+            -v "$MTLS_DIR/pg-edge-cfg/pg_hba.conf:/etc/postgresql/pg_hba.conf:ro" \
+            -v "$MTLS_DIR/pg-edge-cfg/pg_ident.conf:/etc/postgresql/pg_ident.conf:ro" \
+            postgres:17 -c config_file=/etc/postgresql/postgresql.conf
+
+          for ctr in ah-local-core-pg17 ah-cloud-edge-pg17; do
+            for i in $(seq 1 30); do
+              if docker exec "$ctr" pg_isready -U postgres >/dev/null 2>&1; then
+                break
+              fi
+              sleep 1
+            done
+            echo "=== $ctr version ==="
+            docker exec "$ctr" psql -U postgres -tAc "SELECT version();"
+          done
+
+      - name: Bootstrap roles/schemas, run SQL-First migrations, and apply post-migration hardening
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          # Check zero top-level transaction control in migrations/*.sql
+          python3 - << 'PY'
+          import pathlib, re, sys
+          for path in sorted(pathlib.Path("db").rglob("migrations/*.sql")):
+              text = path.read_text(encoding="utf-8")
+              # Strip comments and dollar-quoted function bodies
+              out, i, n = [], 0, len(text)
+              while i < n:
+                  if text[i:i+2] == "--":
+                      while i < n and text[i] != "\n": i += 1
+                      out.append("\n"); continue
+                  if text[i:i+2] == "/*":
+                      i += 2
+                      while i < n and text[i:i+2] != "*/": i += 1
+                      i += 2; continue
+                  if text[i] == "$":
+                      j = text.find("$", i + 1)
+                      if j > i and re.fullmatch(r"[A-Za-z0-9_]*", text[i+1:j]):
+                          tag = text[i:j+1]
+                          k = text.find(tag, j + 1)
+                          if k >= 0:
+                              i = k + len(tag); out.append(" ; "); continue
+                  out.append(text[i]); i += 1
+              for stmt in "".join(out).split(";"):
+                  if re.match(r"^\s*(BEGIN|COMMIT|ROLLBACK|START\s+TRANSACTION)\b", stmt, re.I):
+                      print(f"ERROR: top-level tx control in {path}: {stmt.strip()}")
+                      sys.exit(1)
+          print("SQL migrations transaction-control check passed (0 violations).")
+          PY
+
+          # Bootstrap LocalCore
+          docker exec -i ah-local-core-pg17 psql -U postgres -d local_core_db -v ON_ERROR_STOP=1 \
+            -v pw_schema_migrator="$AH_PG_PW_SCHEMA_MIGRATOR" \
+            -v pw_app_runtime="$AH_PG_PW_APP_RUNTIME" \
+            -v pw_sync_agent_db="$AH_PG_PW_SYNC_AGENT_DB" \
+            -v pw_backup_db="$AH_PG_PW_BACKUP_DB" \
+            < db/local_core/bootstrap/00_roles_and_schemas.sql
+
+          # Run LocalCore migrations as schema_migrator (single transaction per file + SHA-256)
+          for f in db/local_core/migrations/*.sql; do
+            fname="$(basename "$f")"
+            ver="${fname%%__*}"
+            sha="$(sha256sum "$f" | awk '{print $1}')"
+            {
+              echo "SELECT set_config('app.migration_mode', 'ON', true);"
+              cat "$f"
+              echo "INSERT INTO meta.__schema_migrations(version, file_name, sha256) VALUES ('$ver', '$fname', '$sha');"
+            } | docker exec -i -e PGPASSWORD="$AH_PG_PW_SCHEMA_MIGRATOR" ah-local-core-pg17 \
+              psql -h 127.0.0.1 -U schema_migrator -d local_core_db --single-transaction -v ON_ERROR_STOP=1
+          done
+
+          docker exec -i ah-local-core-pg17 psql -U postgres -d local_core_db -v ON_ERROR_STOP=1 \
+            < db/local_core/bootstrap/02_post_migration_hardening.sql
+
+          # Bootstrap CloudEdge
+          docker exec -i ah-cloud-edge-pg17 psql -U postgres -d cloud_edge_db -v ON_ERROR_STOP=1 \
+            -v pw_edge_schema_migrator="$AH_PG_PW_EDGE_SCHEMA_MIGRATOR" \
+            -v pw_edge_portal_runtime="$AH_PG_PW_EDGE_PORTAL_RUNTIME" \
+            -v pw_edge_sync_ingestor="$AH_PG_PW_EDGE_SYNC_INGESTOR" \
+            -v pw_edge_backup_db="$AH_PG_PW_EDGE_BACKUP_DB" \
+            < db/cloud_edge/bootstrap/00_edge_roles_and_schemas.sql
+
+          # Run CloudEdge migrations as edge_schema_migrator (single transaction per file + SHA-256)
+          for f in db/cloud_edge/migrations/*.sql; do
+            fname="$(basename "$f")"
+            ver="${fname%%__*}"
+            sha="$(sha256sum "$f" | awk '{print $1}')"
+            {
+              echo "SELECT set_config('app.migration_mode', 'ON', true);"
+              cat "$f"
+              echo "INSERT INTO edge_meta.__edge_schema_migrations(version, file_name, sha256) VALUES ('$ver', '$fname', '$sha');"
+            } | docker exec -i -e PGPASSWORD="$AH_PG_PW_EDGE_SCHEMA_MIGRATOR" ah-cloud-edge-pg17 \
+              psql -h 127.0.0.1 -U edge_schema_migrator -d cloud_edge_db --single-transaction -v ON_ERROR_STOP=1
+          done
+
+          docker exec -i ah-cloud-edge-pg17 psql -U postgres -d cloud_edge_db -v ON_ERROR_STOP=1 \
+            < db/cloud_edge/bootstrap/02_edge_post_migration_hardening.sql
+
+      - name: Run full PostgreSQL 17 Security Integration Suite (AUDIT, B-01..03, S-01..08, T-01..18)
+        shell: bash
+        env:
+          AH_PG_LOCAL_HOST: "127.0.0.1"
+          AH_PG_LOCAL_PORT: "55432"
+          AH_PG_LOCAL_DB: "local_core_db"
+          AH_PG_EDGE_HOST: "127.0.0.1"
+          AH_PG_EDGE_PORT: "55433"
+          AH_PG_EDGE_DB: "cloud_edge_db"
+          AH_MTLS_DIR: "${{ runner.temp }}/ah-mtls"
+        run: >
+          dotnet test tests/AccountantHub.Tests.Integration/AccountantHub.Tests.Integration.csproj
+          --configuration Release
+          --verbosity normal
+          --logger "trx;LogFileName=postgres17-security-gate.trx"
+
+      - name: Upload PostgreSQL 17 Security Gate Test Results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wp4-3-postgres17-security-results
+          path: "**/TestResults/postgres17-security-gate.trx"

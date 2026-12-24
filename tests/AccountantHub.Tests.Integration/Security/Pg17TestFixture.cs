@@ -1,0 +1,498 @@
+using System.Net.Security;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using Npgsql;
+using Xunit;
+
+namespace AccountantHub.Tests.Integration.Security;
+
+[CollectionDefinition("PG17")]
+public sealed class Pg17CollectionDefinition : ICollectionFixture<Pg17TestFixture>
+{
+}
+
+public sealed class Pg17TestFixture : IAsyncLifetime
+{
+    public static readonly Guid WsA = Guid.Parse("11111111-1111-1111-1111-111111111111");
+    public static readonly Guid WsB = Guid.Parse("22222222-2222-2222-2222-222222222222");
+    public static readonly Guid WsSuspended = Guid.Parse("33333333-3333-3333-3333-333333333333");
+
+    public static readonly Guid NodeA1 = Guid.Parse("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa");
+    public static readonly Guid NodeA2 = Guid.Parse("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb");
+    public static readonly Guid NodeA3 = Guid.Parse("cccccccc-cccc-cccc-cccc-cccccccccccc");
+    public static readonly Guid NodeB1 = Guid.Parse("dddddddd-dddd-dddd-dddd-dddddddddddd");
+    public static readonly Guid NodeRevokable = Guid.Parse("eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee");
+
+    public static readonly Guid UserA1 = Guid.Parse("10000000-0000-0000-0000-000000000001");
+    public static readonly Guid UserAuditor = Guid.Parse("10000000-0000-0000-0000-000000000002");
+    public static readonly Guid UserB1 = Guid.Parse("10000000-0000-0000-0000-000000000003");
+
+    public static readonly Guid RoleAccountant = Guid.Parse("20000000-0000-0000-0000-000000000001");
+    public static readonly Guid RoleAuditor = Guid.Parse("20000000-0000-0000-0000-000000000002");
+    public static readonly Guid EdgeRoleSystem = Guid.Parse("20000000-0000-0000-0000-000000000099");
+
+    public static readonly Guid CompA1 = Guid.Parse("30000000-0000-0000-0000-000000000001");
+    public static readonly Guid CompA2 = Guid.Parse("30000000-0000-0000-0000-000000000002");
+    public static readonly Guid CompB1 = Guid.Parse("30000000-0000-0000-0000-000000000003");
+    public static readonly Guid CompSuspended = Guid.Parse("30000000-0000-0000-0000-000000000004");
+
+    public static readonly Guid SessionA1 = Guid.Parse("40000000-0000-0000-0000-000000000001");
+    public static readonly Guid SessionRevoked = Guid.Parse("40000000-0000-0000-0000-000000000002");
+    public static readonly Guid SessionShortHeadroom = Guid.Parse("40000000-0000-0000-0000-000000000003");
+    public static readonly Guid SessionAuditor = Guid.Parse("40000000-0000-0000-0000-000000000004");
+
+    public static readonly byte[] SealKeyV1 = SHA256.HashData("ah-local-seal-v1-secret-material-test-only"u8);
+    public static readonly byte[] IngressKeyV1 = SHA256.HashData("ah-ingress-seal-v1-secret-material-test-only"u8);
+    public static readonly byte[] IngressKeyVerifyOnly = SHA256.HashData("ah-ingress-seal-vo-secret-material-test-only"u8);
+    public static readonly byte[] IngressKeyRevoked = SHA256.HashData("ah-ingress-seal-rv-secret-material-test-only"u8);
+    public static readonly byte[] EdgeSealKeyV1 = SHA256.HashData("ah-edge-seal-v1-secret-material-test-only"u8);
+    public static readonly byte[] NodeA1Secret = SHA256.HashData("ah-node-a1-secret-material-test-only"u8);
+    public static readonly byte[] NodeA2Secret = SHA256.HashData("ah-node-a2-secret-material-test-only"u8);
+    public static readonly byte[] NodeA3Secret = SHA256.HashData("ah-node-a3-secret-material-test-only"u8);
+    public static readonly byte[] NodeB1Secret = SHA256.HashData("ah-node-b1-secret-material-test-only"u8);
+    public static readonly byte[] NodeRevokableSecret = SHA256.HashData("ah-node-rev-secret-material-test-only"u8);
+
+    public static readonly string[] JobTypes =
+    [
+        "SYNC_OUTBOX_DISPATCH",
+        "SYNC_INBOX_APPLY",
+        "BACKUP_ORCHESTRATION",
+        "AUDIT_ANCHOR_EXPORT",
+        "SESSION_CLEANUP",
+        "RETENTION_PURGE"
+    ];
+
+    public string RepoRoot { get; }
+    public string LocalHost { get; }
+    public int LocalPort { get; }
+    public string LocalDbName { get; }
+    public string EdgeHost { get; }
+    public int EdgePort { get; }
+    public string EdgeDbName { get; }
+    public string MtlsDir { get; }
+    public string SuperuserPw { get; }
+    public string SchemaMigratorPw { get; }
+    public string AppRuntimePw { get; }
+    public string SyncAgentPw { get; }
+    public string BackupDbPw { get; }
+    public string EdgeSchemaMigratorPw { get; }
+    public string EdgePortalRuntimePw { get; }
+    public string EdgeSyncIngestorPw { get; }
+    public string EdgeBackupDbPw { get; }
+
+    public RSA PromoRsa { get; } = RSA.Create(3072);
+    public byte[] PromoSpkiDer { get; }
+    public string PromoModulusHex { get; }
+
+    public Pg17TestFixture()
+    {
+        RepoRoot = FindRepoRoot();
+        LocalHost = GetEnvOrDefault("AH_PG_LOCAL_HOST", "127.0.0.1");
+        LocalPort = int.Parse(GetEnvOrDefault("AH_PG_LOCAL_PORT", "55432"), System.Globalization.CultureInfo.InvariantCulture);
+        LocalDbName = GetEnvOrDefault("AH_PG_LOCAL_DB", "local_core_db");
+        EdgeHost = GetEnvOrDefault("AH_PG_EDGE_HOST", "127.0.0.1");
+        EdgePort = int.Parse(GetEnvOrDefault("AH_PG_EDGE_PORT", "55433"), System.Globalization.CultureInfo.InvariantCulture);
+        EdgeDbName = GetEnvOrDefault("AH_PG_EDGE_DB", "cloud_edge_db");
+        MtlsDir = RequireEnv("AH_MTLS_DIR");
+
+        SuperuserPw = RequireEnv("AH_PG_SUPERUSER_PW");
+        SchemaMigratorPw = RequireEnv("AH_PG_PW_SCHEMA_MIGRATOR");
+        AppRuntimePw = RequireEnv("AH_PG_PW_APP_RUNTIME");
+        SyncAgentPw = RequireEnv("AH_PG_PW_SYNC_AGENT_DB");
+        BackupDbPw = RequireEnv("AH_PG_PW_BACKUP_DB");
+        EdgeSchemaMigratorPw = RequireEnv("AH_PG_PW_EDGE_SCHEMA_MIGRATOR");
+        EdgePortalRuntimePw = RequireEnv("AH_PG_PW_EDGE_PORTAL_RUNTIME");
+        EdgeSyncIngestorPw = RequireEnv("AH_PG_PW_EDGE_SYNC_INGESTOR");
+        EdgeBackupDbPw = RequireEnv("AH_PG_PW_EDGE_BACKUP_DB");
+
+        PromoSpkiDer = PromoRsa.ExportSubjectPublicKeyInfo();
+        RSAParameters p = PromoRsa.ExportParameters(false);
+        PromoModulusHex = Convert.ToHexStringLower(p.Modulus!);
+    }
+
+    public static byte[] JobKeyFor(string jobType) =>
+        SHA256.HashData(System.Text.Encoding.UTF8.GetBytes($"ah-sysjob-key-{jobType}-test-only"));
+
+    public string GetCertSerialHex(string certName)
+    {
+        using X509Certificate2 cert = X509Certificate2.CreateFromPemFile(Path.Combine(MtlsDir, $"{certName}.crt"));
+        return cert.SerialNumber.ToUpperInvariant();
+    }
+
+    public async Task InitializeAsync()
+    {
+        await SeedLocalCoreAsync();
+        await SeedCloudEdgeAsync();
+    }
+
+    public Task DisposeAsync()
+    {
+        PromoRsa.Dispose();
+        return Task.CompletedTask;
+    }
+
+    public string BuildConnStr(bool isLocal, string username, string password, SslMode sslMode = SslMode.Disable, bool pooling = false, int? commandTimeout = 30)
+    {
+        NpgsqlConnectionStringBuilder sb = new()
+        {
+            Host = isLocal ? LocalHost : EdgeHost,
+            Port = isLocal ? LocalPort : EdgePort,
+            Database = isLocal ? LocalDbName : EdgeDbName,
+            Username = username,
+            Password = password,
+            SslMode = sslMode,
+            Pooling = pooling,
+            CommandTimeout = commandTimeout ?? 30,
+            IncludeErrorDetail = true
+        };
+        return sb.ConnectionString;
+    }
+
+    public NpgsqlDataSource BuildMtlsDataSource(bool isLocal, string username, string password, string clientCertName)
+    {
+        string cs = BuildConnStr(isLocal, username, password, SslMode.VerifyFull, pooling: false);
+        NpgsqlDataSourceBuilder dsb = new(cs);
+        string caChainPath = Path.Combine(MtlsDir, "ca-chain.crt");
+        string certPath = Path.Combine(MtlsDir, $"{clientCertName}.crt");
+        string keyPath = Path.Combine(MtlsDir, $"{clientCertName}.key");
+
+        X509Certificate2Collection caCollection = new();
+        caCollection.ImportFromPemFile(caChainPath);
+        X509Certificate2 clientCert = X509Certificate2.CreateFromPemFile(certPath, keyPath);
+
+        dsb.UseSslClientAuthenticationOptionsCallback(options =>
+        {
+            options.ClientCertificates = new X509Certificate2Collection(clientCert);
+            options.RemoteCertificateValidationCallback = (_, serverCert, _, _) =>
+            {
+                if (serverCert is null)
+                {
+                    return false;
+                }
+
+                using X509Chain chain = new();
+                chain.ChainPolicy.TrustMode = X509ChainTrustMode.CustomRootTrust;
+                chain.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
+                foreach (X509Certificate2 c in caCollection)
+                {
+                    chain.ChainPolicy.CustomTrustStore.Add(c);
+                }
+
+                return chain.Build(new X509Certificate2(serverCert));
+            };
+        });
+
+        return dsb.Build();
+    }
+
+    public async Task<NpgsqlConnection> OpenLocalSuperuserAsync()
+    {
+        NpgsqlConnection c = new(BuildConnStr(true, "postgres", SuperuserPw));
+        await c.OpenAsync();
+        return c;
+    }
+
+    public async Task<NpgsqlConnection> OpenEdgeSuperuserAsync()
+    {
+        NpgsqlConnection c = new(BuildConnStr(false, "postgres", SuperuserPw));
+        await c.OpenAsync();
+        return c;
+    }
+
+    public async Task<NpgsqlConnection> OpenLocalAsync(string username, string password, SslMode sslMode = SslMode.Disable, bool pooling = false)
+    {
+        NpgsqlConnection c = new(BuildConnStr(true, username, password, sslMode, pooling));
+        await c.OpenAsync();
+        return c;
+    }
+
+    public async Task<NpgsqlConnection> OpenEdgeAsync(string username, string password, SslMode sslMode = SslMode.Disable, bool pooling = false)
+    {
+        NpgsqlConnection c = new(BuildConnStr(false, username, password, sslMode, pooling));
+        await c.OpenAsync();
+        return c;
+    }
+
+    public async Task<DateTimeOffset> GetServerClockAsync(NpgsqlConnection conn, NpgsqlTransaction? tx = null)
+    {
+        await using NpgsqlCommand cmd = new("SELECT pg_catalog.clock_timestamp()", conn, tx);
+        object? val = await cmd.ExecuteScalarAsync();
+        return val is DateTimeOffset dto ? dto : new DateTimeOffset(DateTime.SpecifyKind((DateTime)val!, DateTimeKind.Utc));
+    }
+
+    public async Task ActivateLocalUserContextAsync(
+        NpgsqlConnection conn,
+        NpgsqlTransaction tx,
+        Guid workspaceId,
+        Guid userId,
+        Guid sessionId,
+        Guid? companyId,
+        string roleCode = "ACCOUNTANT",
+        bool isAuditor = false,
+        int ttlSeconds = 60,
+        DateTimeOffset? issuedAtOverride = null)
+    {
+        DateTimeOffset iat = issuedAtOverride ?? await GetServerClockAsync(conn, tx);
+        await using NpgsqlCommand cmd = new(
+            "SELECT app_security.set_tx_context(@ws, @uid, @sid, @cid, @role, 'seal-v1', @iat, @ttl, @aud)", conn, tx);
+        cmd.Parameters.AddWithValue("ws", workspaceId);
+        cmd.Parameters.AddWithValue("uid", userId);
+        cmd.Parameters.AddWithValue("sid", sessionId);
+        cmd.Parameters.AddWithValue("cid", (object?)companyId ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("role", roleCode);
+        cmd.Parameters.AddWithValue("iat", iat);
+        cmd.Parameters.AddWithValue("ttl", ttlSeconds);
+        cmd.Parameters.AddWithValue("aud", isAuditor);
+        await cmd.ExecuteNonQueryAsync();
+    }
+
+    public async Task<long> ActivateSyncAgentContextAsync(
+        NpgsqlConnection conn,
+        NpgsqlTransaction tx,
+        Guid workspaceId,
+        Guid nodeId,
+        string certSerial,
+        byte[] nodeSecret,
+        string nonceId,
+        int ttlSeconds = 60,
+        string ingressKeyId = "ingress-v1",
+        DateTimeOffset? issuedAtOverride = null,
+        byte[]? proofMacOverride = null)
+    {
+        DateTimeOffset iat = issuedAtOverride ?? await GetServerClockAsync(conn, tx);
+        string normSerial = CanonicalSignerV1.NormalizeCertSerial(certSerial);
+        byte[] msg = CanonicalSignerV1.Build(
+            "SYNC_NODE_PROOF",
+            CanonicalSignerV1.FieldUuid(workspaceId),
+            CanonicalSignerV1.FieldUuid(nodeId),
+            CanonicalSignerV1.FieldText(normSerial),
+            CanonicalSignerV1.FieldText(nonceId),
+            CanonicalSignerV1.FieldTimestampUtc(iat),
+            CanonicalSignerV1.FieldInt64(ttlSeconds));
+        byte[] mac = proofMacOverride ?? CanonicalSignerV1.ComputeHmacSha256(msg, nodeSecret);
+
+        await using NpgsqlCommand cmd = new(
+            "SELECT sync_ops.set_sync_agent_tx_context(@nonce, @iat, @ttl, @mac, @serial, @ikey)", conn, tx);
+        cmd.Parameters.AddWithValue("nonce", nonceId);
+        cmd.Parameters.AddWithValue("iat", iat);
+        cmd.Parameters.AddWithValue("ttl", ttlSeconds);
+        cmd.Parameters.AddWithValue("mac", mac);
+        cmd.Parameters.AddWithValue("serial", certSerial);
+        cmd.Parameters.AddWithValue("ikey", ingressKeyId);
+        return Convert.ToInt64(await cmd.ExecuteScalarAsync(), System.Globalization.CultureInfo.InvariantCulture);
+    }
+
+    public byte[] SignPromotionEvent(Guid eventId, Guid workspaceId, Guid targetNodeId, long targetEpoch, string pubkeyId, DateTimeOffset issuedAt)
+    {
+        byte[] msg = CanonicalSignerV1.Build(
+            "EDGE_PROMOTION_EVENT",
+            CanonicalSignerV1.FieldUuid(eventId),
+            CanonicalSignerV1.FieldUuid(workspaceId),
+            CanonicalSignerV1.FieldUuid(targetNodeId),
+            CanonicalSignerV1.FieldInt64(targetEpoch),
+            CanonicalSignerV1.FieldTimestampUtc(issuedAt),
+            CanonicalSignerV1.FieldText(pubkeyId));
+        return PromoRsa.SignData(msg, HashAlgorithmName.SHA256, RSASignaturePadding.Pss);
+    }
+
+    private async Task SeedLocalCoreAsync()
+    {
+        await using NpgsqlConnection conn = await OpenLocalSuperuserAsync();
+        await using NpgsqlCommand check = new("SELECT count(*) FROM core.workspaces WHERE id = @id", conn);
+        check.Parameters.AddWithValue("id", WsA);
+        if (Convert.ToInt64(await check.ExecuteScalarAsync(), System.Globalization.CultureInfo.InvariantCulture) > 0)
+        {
+            return;
+        }
+
+        string serialA1 = GetCertSerialHex("node-a1");
+        string serialA2 = GetCertSerialHex("node-a2");
+        string serialA3 = GetCertSerialHex("node-a3");
+        string serialB1 = GetCertSerialHex("node-b1");
+        string serialRev = GetCertSerialHex("node-revokable");
+
+        await using NpgsqlTransaction tx = await conn.BeginTransactionAsync();
+        await ExecAsync(conn, tx, """
+            INSERT INTO core.workspaces(id, name, status, active_primary_node_id, active_primary_epoch) VALUES
+            (@wsA, 'Workspace A', 'ACTIVE', @nA1, 1),
+            (@wsB, 'Workspace B', 'ACTIVE', @nB1, 1),
+            (@wsSusp, 'Workspace Suspended', 'SUSPENDED', NULL, 0);
+            """,
+            ("wsA", WsA), ("wsB", WsB), ("wsSusp", WsSuspended), ("nA1", NodeA1), ("nB1", NodeB1));
+
+        await ExecAsync(conn, tx, """
+            INSERT INTO core.roles(id, workspace_id, code, display_name, is_system) VALUES
+            (@rAcc, @wsA, 'ACCOUNTANT', 'حسابدار', true),
+            (@rAud, @wsA, 'AUDITOR', 'حسابرس', true);
+            """,
+            ("rAcc", RoleAccountant), ("rAud", RoleAuditor), ("wsA", WsA));
+
+        await ExecAsync(conn, tx, """
+            INSERT INTO core.users(id, workspace_id, username, display_name, status) VALUES
+            (@uA1, @wsA, 'acc_a1', 'کاربر اصلی', 'ACTIVE'),
+            (@uAud, @wsA, 'aud_a1', 'حسابرس مستقل', 'ACTIVE'),
+            (@uB1, @wsB, 'acc_b1', 'کاربر بی', 'ACTIVE');
+            """,
+            ("uA1", UserA1), ("uAud", UserAuditor), ("uB1", UserB1), ("wsA", WsA), ("wsB", WsB));
+
+        await ExecAsync(conn, tx, """
+            INSERT INTO core.user_sessions(id, workspace_id, user_id, status, expires_at) VALUES
+            (@sA1, @wsA, @uA1, 'ACTIVE', clock_timestamp() + interval '1 hour'),
+            (@sRev, @wsA, @uA1, 'REVOKED', clock_timestamp() + interval '1 hour'),
+            (@sShort, @wsA, @uA1, 'ACTIVE', clock_timestamp() + interval '10 seconds'),
+            (@sAud, @wsA, @uAud, 'ACTIVE', clock_timestamp() + interval '1 hour');
+            """,
+            ("sA1", SessionA1), ("sRev", SessionRevoked), ("sShort", SessionShortHeadroom), ("sAud", SessionAuditor),
+            ("wsA", WsA), ("uA1", UserA1), ("uAud", UserAuditor));
+
+        await ExecAsync(conn, tx, """
+            INSERT INTO core.companies(id, workspace_id, code, title, status) VALUES
+            (@cA1, @wsA, 'C-A1', 'شرکت الف ۱', 'ACTIVE'),
+            (@cA2, @wsA, 'C-A2', 'شرکت الف ۲', 'ACTIVE'),
+            (@cB1, @wsB, 'C-B1', 'شرکت ب ۱', 'ACTIVE'),
+            (@cSusp, @wsA, 'C-SUSP', 'شرکت معلق', 'SUSPENDED');
+            """,
+            ("cA1", CompA1), ("cA2", CompA2), ("cB1", CompB1), ("cSusp", CompSuspended),
+            ("wsA", WsA), ("wsB", WsB));
+
+        await ExecAsync(conn, tx, """
+            INSERT INTO core.company_memberships(id, workspace_id, company_id, user_id, role_id, is_active) VALUES
+            ('50000000-0000-0000-0000-000000000001', @wsA, @cA1, @uA1, @rAcc, true);
+            INSERT INTO core.audit_access_grants(id, workspace_id, company_id, auditor_user_id, expires_at, is_revoked) VALUES
+            ('50000000-0000-0000-0000-000000000002', @wsA, @cA1, @uAud, clock_timestamp() + interval '1 hour', false);
+            INSERT INTO core.accounts(id, workspace_id, company_id, code, title, balance_amount) VALUES
+            ('60000000-0000-0000-0000-000000000001', @wsA, @cA1, '1101', 'صندوق الف ۱', 1250000.0000),
+            ('60000000-0000-0000-0000-000000000002', @wsA, @cA2, '1101', 'صندوق الف ۲', 250000.0000),
+            ('60000000-0000-0000-0000-000000000003', @wsB, @cB1, '1101', 'صندوق ب ۱', 999999.0000);
+            """,
+            ("wsA", WsA), ("wsB", WsB), ("cA1", CompA1), ("cA2", CompA2), ("cB1", CompB1),
+            ("uA1", UserA1), ("uAud", UserAuditor), ("rAcc", RoleAccountant));
+
+        await ExecAsync(conn, tx, """
+            INSERT INTO core._internal_security_seal_keys(key_id, key_secret, status) VALUES
+            ('seal-v1', @sk, 'ACTIVE');
+            """, ("sk", SealKeyV1));
+
+        foreach (string jt in JobTypes)
+        {
+            await ExecAsync(conn, tx, """
+                INSERT INTO core._internal_system_job_keys(key_id, allowed_job_type, key_secret, status)
+                VALUES (@kid, @jt, @sec, 'ACTIVE');
+                """, ("kid", $"job-{jt.ToLowerInvariant()}-v1"), ("jt", jt), ("sec", JobKeyFor(jt)));
+        }
+
+        await ExecAsync(conn, tx, """
+            INSERT INTO core._internal_system_job_keys(key_id, allowed_job_type, key_secret, status)
+            VALUES ('job-revoked-v1', 'SYNC_OUTBOX_DISPATCH', @sec, 'REVOKED');
+            """, ("sec", JobKeyFor("REVOKED")));
+
+        await ExecAsync(conn, tx, """
+            INSERT INTO sync_ops._internal_ingress_seal_keys(key_id, key_secret, status) VALUES
+            ('ingress-v1', @ik1, 'ACTIVE'),
+            ('ingress-vo', @ik2, 'VERIFY_ONLY'),
+            ('ingress-rv', @ik3, 'REVOKED');
+            """, ("ik1", IngressKeyV1), ("ik2", IngressKeyVerifyOnly), ("ik3", IngressKeyRevoked));
+
+        await ExecAsync(conn, tx, "SELECT pg_advisory_xact_lock(4301, app_security.workspace_lock_key(@wsA))", ("wsA", WsA));
+        await ExecAsync(conn, tx, "SELECT pg_advisory_xact_lock(4301, app_security.workspace_lock_key(@wsB))", ("wsB", WsB));
+        await ExecAsync(conn, tx, """
+            INSERT INTO sync_ops.sync_nodes(id, workspace_id, node_code, cert_serial, status, primary_epoch) VALUES
+            (@nA1, @wsA, 'NODE-A1', @sA1, 'PRIMARY', 1),
+            (@nA2, @wsA, 'NODE-A2', @sA2, 'STANDBY', 1),
+            (@nA3, @wsA, 'NODE-A3', @sA3, 'RETIRED', 0),
+            (@nRev, @wsA, 'NODE-REV', @sRev, 'STANDBY', 0),
+            (@nB1, @wsB, 'NODE-B1', @sB1, 'PRIMARY', 1);
+            INSERT INTO sync_ops._internal_node_secrets(node_id, workspace_id, hmac_secret, status) VALUES
+            (@nA1, @wsA, @secA1, 'ACTIVE'),
+            (@nA2, @wsA, @secA2, 'ACTIVE'),
+            (@nA3, @wsA, @secA3, 'ACTIVE'),
+            (@nRev, @wsA, @secRev, 'ACTIVE'),
+            (@nB1, @wsB, @secB1, 'ACTIVE');
+            INSERT INTO sync_ops.sync_outbox_events(id, workspace_id, origin_node_id, primary_epoch, event_type, payload_json) VALUES
+            ('70000000-0000-0000-0000-000000000001', @wsA, @nA1, 1, 'LEDGER_POSTED', '{"epoch":1}'),
+            ('70000000-0000-0000-0000-000000000002', @wsB, @nB1, 1, 'LEDGER_POSTED', '{"ws":"B"}');
+            INSERT INTO sync_ops.sync_inbox_receipts(id, workspace_id, node_id, primary_epoch, source_event_id, receipt_status) VALUES
+            ('80000000-0000-0000-0000-000000000001', @wsA, @nA1, 1, '90000000-0000-0000-0000-000000000001', 'RECEIVED'),
+            ('80000000-0000-0000-0000-000000000002', @wsB, @nB1, 1, '90000000-0000-0000-0000-000000000002', 'RECEIVED');
+            """,
+            ("nA1", NodeA1), ("nA2", NodeA2), ("nA3", NodeA3), ("nRev", NodeRevokable), ("nB1", NodeB1),
+            ("wsA", WsA), ("wsB", WsB),
+            ("sA1", serialA1), ("sA2", serialA2), ("sA3", serialA3), ("sRev", serialRev), ("sB1", serialB1),
+            ("secA1", NodeA1Secret), ("secA2", NodeA2Secret), ("secA3", NodeA3Secret), ("secRev", NodeRevokableSecret), ("secB1", NodeB1Secret));
+
+        await tx.CommitAsync();
+    }
+
+    private async Task SeedCloudEdgeAsync()
+    {
+        await using NpgsqlConnection conn = await OpenEdgeSuperuserAsync();
+        await using NpgsqlCommand check = new("SELECT count(*) FROM edge_identity.portal_workspaces WHERE id = @id", conn);
+        check.Parameters.AddWithValue("id", WsA);
+        if (Convert.ToInt64(await check.ExecuteScalarAsync(), System.Globalization.CultureInfo.InvariantCulture) > 0)
+        {
+            return;
+        }
+
+        await using NpgsqlTransaction tx = await conn.BeginTransactionAsync();
+        await ExecAsync(conn, tx, """
+            INSERT INTO edge_identity.portal_workspaces(id, name, status, active_primary_node_id, active_primary_epoch) VALUES
+            (@wsA, 'Edge WS A', 'ACTIVE', @nA1, 1),
+            (@wsB, 'Edge WS B', 'ACTIVE', @nB1, 1);
+            INSERT INTO edge_identity.portal_users(id, workspace_id, email, display_name, status) VALUES
+            (@uA1, @wsA, 'a1@example.ir', 'کاربر پورتال الف', 'ACTIVE'),
+            (@uB1, @wsB, 'b1@example.ir', 'کاربر پورتال ب', 'ACTIVE');
+            INSERT INTO edge_identity.portal_roles(id, workspace_id, code, display_name, is_system) VALUES
+            (@rSys, @wsA, 'SYSTEM_PORTAL_ADMIN', 'نقش سیستمی', true);
+            INSERT INTO edge_identity.portal_user_credentials(user_id, workspace_id, password_hash) VALUES
+            (@uA1, @wsA, 'argon2id$dummy-never-readable');
+            INSERT INTO edge_identity._internal_edge_seal_keys(key_id, key_secret, status) VALUES
+            ('edge-seal-v1', @ek, 'ACTIVE');
+            INSERT INTO edge_identity._internal_edge_promotion_pubkeys(key_id, workspace_id, spki_der, modulus_n_hex, exponent_e, status) VALUES
+            ('promo-rsa3072-v1', @wsA, @spki, @modHex, 65537, 'ACTIVE');
+            INSERT INTO edge_staging.client_document_uploads(id, workspace_id, uploaded_by_user_id, document_name, content_sha256, sync_status) VALUES
+            ('77000000-0000-0000-0000-000000000001', @wsA, @uA1, 'invoice.pdf', @hash, 'PENDING_SYNC');
+            INSERT INTO edge_staging.outbound_portal_notifications(id, workspace_id, recipient_user_id, subject, delivery_status) VALUES
+            ('88000000-0000-0000-0000-000000000001', @wsA, @uA1, 'اعلامیه', 'PENDING');
+            """,
+            ("wsA", WsA), ("wsB", WsB), ("nA1", NodeA1), ("nB1", NodeB1),
+            ("uA1", UserA1), ("uB1", UserB1), ("rSys", EdgeRoleSystem),
+            ("ek", EdgeSealKeyV1), ("spki", PromoSpkiDer), ("modHex", PromoModulusHex),
+            ("hash", SHA256.HashData("invoice"u8)));
+
+        await tx.CommitAsync();
+    }
+
+    private static async Task ExecAsync(NpgsqlConnection conn, NpgsqlTransaction tx, string sql, params (string Name, object Value)[] parameters)
+    {
+        await using NpgsqlCommand cmd = new(sql, conn, tx);
+        foreach ((string name, object value) in parameters)
+        {
+            cmd.Parameters.AddWithValue(name, value);
+        }
+
+        await cmd.ExecuteNonQueryAsync();
+    }
+
+    private static string RequireEnv(string name) =>
+        Environment.GetEnvironmentVariable(name)
+        ?? throw new InvalidOperationException($"Missing required environment variable: {name}");
+
+    private static string GetEnvOrDefault(string name, string fallback) =>
+        Environment.GetEnvironmentVariable(name) ?? fallback;
+
+    private static string FindRepoRoot()
+    {
+        DirectoryInfo? dir = new(AppContext.BaseDirectory);
+        while (dir is not null)
+        {
+            if (File.Exists(Path.Combine(dir.FullName, "AccountantHub.slnx")))
+            {
+                return dir.FullName;
+            }
+
+            dir = dir.Parent;
+        }
+
+        throw new InvalidOperationException("Could not locate AccountantHub.slnx repository root.");
+    }
+}
