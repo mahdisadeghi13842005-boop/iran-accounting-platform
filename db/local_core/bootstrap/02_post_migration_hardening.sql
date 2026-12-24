@@ -79,6 +79,7 @@ GRANT EXECUTE ON FUNCTION app_security.verify_source_tx_lock_seal(integer, integ
 
 -- Core helper & gateway functions
 GRANT EXECUTE ON FUNCTION core.canonicalize_closing_dimensions(jsonb) TO app_runtime, core_source_tx_definer, schema_migrator;
+GRANT EXECUTE ON FUNCTION core.closing_dimensions_sha256(jsonb) TO app_runtime, core_source_tx_definer, schema_migrator;
 GRANT EXECUTE ON FUNCTION core.source_tx_lock_keys(uuid, text, uuid) TO app_runtime, core_source_tx_definer, schema_migrator;
 GRANT EXECUTE ON FUNCTION core.compute_source_payload_sha256(text) TO app_runtime, core_source_tx_definer;
 

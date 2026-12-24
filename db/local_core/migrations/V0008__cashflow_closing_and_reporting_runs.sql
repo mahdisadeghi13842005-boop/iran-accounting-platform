@@ -87,6 +87,19 @@ BEGIN
 END;
 $$;
 
+-- Deterministic IMMUTABLE SHA-256 helper for closing_snapshot_lines.dimension_hash STORED column
+CREATE OR REPLACE FUNCTION core.closing_dimensions_sha256(p_dims jsonb)
+RETURNS bytea
+LANGUAGE sql
+IMMUTABLE
+SECURITY INVOKER
+SET search_path = pg_catalog, core
+AS $$
+    SELECT pg_catalog.sha256(
+        pg_catalog.convert_to(core.canonicalize_closing_dimensions(p_dims)::text, 'UTF8')
+    );
+$$;
+
 -- #66 cashflow_events (C-FY) — P0.2: dual-currency, 9-col CFK same-entry amendment, 5 explicit CHECKs
 CREATE TABLE IF NOT EXISTS core.cashflow_events (
     id uuid PRIMARY KEY,
@@ -264,9 +277,7 @@ CREATE TABLE IF NOT EXISTS core.closing_snapshot_lines (
     account_id uuid NOT NULL,
     dimensions_json jsonb NOT NULL DEFAULT '[]'::jsonb,
     dimension_hash bytea GENERATED ALWAYS AS (
-        pg_catalog.sha256(
-            pg_catalog.convert_to(core.canonicalize_closing_dimensions(dimensions_json)::text, 'UTF8')
-        )
+        core.closing_dimensions_sha256(dimensions_json)
     ) STORED,
     debit_balance numeric(20, 4) NOT NULL DEFAULT 0 CHECK (debit_balance >= 0),
     credit_balance numeric(20, 4) NOT NULL DEFAULT 0 CHECK (credit_balance >= 0),
