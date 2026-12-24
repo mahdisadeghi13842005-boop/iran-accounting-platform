@@ -372,8 +372,8 @@ jobs:
           local     all        postgres                         trust
           hostnossl all        sync_agent_db      0.0.0.0/0     reject
           hostnossl all        sync_agent_db      ::0/0         reject
-          hostssl   all        sync_agent_db      0.0.0.0/0     scram-sha-256 clientcert=verify-full map=sync_node_map
-          hostssl   all        sync_agent_db      ::0/0         scram-sha-256 clientcert=verify-full map=sync_node_map
+          hostssl   all        sync_agent_db      0.0.0.0/0     cert clientcert=verify-full map=sync_node_map
+          hostssl   all        sync_agent_db      ::0/0         cert clientcert=verify-full map=sync_node_map
           hostssl   all        all                0.0.0.0/0     scram-sha-256
           hostnossl all        all                0.0.0.0/0     scram-sha-256
           EOF
@@ -382,8 +382,8 @@ jobs:
           local     all        postgres                         trust
           hostnossl all        edge_sync_ingestor 0.0.0.0/0     reject
           hostnossl all        edge_sync_ingestor ::0/0         reject
-          hostssl   all        edge_sync_ingestor 0.0.0.0/0     scram-sha-256 clientcert=verify-full map=edge_sync_map
-          hostssl   all        edge_sync_ingestor ::0/0         scram-sha-256 clientcert=verify-full map=edge_sync_map
+          hostssl   all        edge_sync_ingestor 0.0.0.0/0     cert clientcert=verify-full map=edge_sync_map
+          hostssl   all        edge_sync_ingestor ::0/0         cert clientcert=verify-full map=edge_sync_map
           hostssl   all        all                0.0.0.0/0     scram-sha-256
           hostnossl all        all                0.0.0.0/0     scram-sha-256
           EOF
