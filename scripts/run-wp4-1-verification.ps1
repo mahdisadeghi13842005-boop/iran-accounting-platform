@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
   Executes Work Package 4.1 Exit Gate verification with strict guard attribution:
   1. Clean Release build + Architecture Guard suite (ARCH-01..11)
@@ -299,7 +299,7 @@ try {
         "| --- | --- | --- | --- | --- |"
     )
     foreach ($ev in $evidences) {
-        $testsStr = ($ev.FailedTests | ForEach-Object { "`$_`" }) -join "<br>"
+        $testsStr = ($ev.FailedTests | ForEach-Object { '`' + $_ + '`' }) -join "<br>"
         $safeMsg = ($ev.SummaryMsg -replace "\|", "\|")
         if ($safeMsg.Length -gt 140) { $safeMsg = $safeMsg.Substring(0, 140) }
         $evCell = "Build=0 (بدون خطای کامپایل)؛ Test ExitCode=``$($ev.ExitCode)``؛ آزمون شکست‌خورده: $testsStr؛ پیام: ``$safeMsg``"

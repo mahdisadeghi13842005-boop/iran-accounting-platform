@@ -26,6 +26,21 @@ jobs:
       - name: Validate Python helper syntax
         run: python3 -m py_compile scripts/wp4_1_guard_mutations.py
 
+      - name: Validate PowerShell verification script syntax
+        shell: pwsh
+        run: |
+          $tokens = $null; $errors = $null
+          [void][System.Management.Automation.Language.Parser]::ParseFile(
+            (Resolve-Path "scripts/run-wp4-1-verification.ps1").Path,
+            [ref]$tokens,
+            [ref]$errors
+          )
+          if ($errors.Count -gt 0) {
+            $errors | ForEach-Object { Write-Error $_.ToString() }
+            exit 1
+          }
+          Write-Host "PowerShell syntax check passed (0 parse errors)."
+
   dotnet-build-and-architecture-gate:
     name: .NET 10 Build + Architecture Guards (ARCH-01..11) + Unit Tests
     runs-on: windows-latest
