@@ -381,17 +381,16 @@ RETURNS text
 LANGUAGE plpgsql
 STABLE
 SECURITY DEFINER
-SET search_path = pg_catalog
+SET search_path = pg_catalog, extensions
 AS $$
 DECLARE
     v_ssl boolean;
     v_ver text;
     v_dn text;
 BEGIN
-    SELECT s.ssl, s.version, s.client_dn
-    INTO v_ssl, v_ver, v_dn
-    FROM pg_catalog.pg_stat_ssl s
-    WHERE s.pid = pg_catalog.pg_backend_pid();
+    v_ssl := extensions.ssl_is_used();
+    v_ver := extensions.ssl_version();
+    v_dn := extensions.ssl_client_dn();
 
     IF NOT COALESCE(v_ssl, false) OR v_ver IS DISTINCT FROM 'TLSv1.3' OR v_dn IS NULL THEN
         RETURN NULL;
