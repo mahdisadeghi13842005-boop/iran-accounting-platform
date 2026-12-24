@@ -122,8 +122,8 @@ CREATE TABLE IF NOT EXISTS core.cashbox_custodian_history (
     CONSTRAINT fk_cch_user FOREIGN KEY (workspace_id, custodian_user_id)
         REFERENCES core.users(workspace_id, id) ON DELETE RESTRICT ON UPDATE RESTRICT,
     CONSTRAINT ex_cch_no_overlap EXCLUDE USING gist (
-        company_id WITH OPERATOR(extensions.=),
-        cashbox_id WITH OPERATOR(extensions.=),
+        company_id extensions.gist_uuid_ops WITH =,
+        cashbox_id extensions.gist_uuid_ops WITH =,
         daterange(effective_from, COALESCE(effective_to, '9999-12-31'::date), '[]') WITH &&
     )
 );

@@ -45,8 +45,8 @@ CREATE TABLE IF NOT EXISTS core.financial_statement_template_versions (
     CONSTRAINT fk_fstv_tpl FOREIGN KEY (company_id, template_id)
         REFERENCES core.financial_statement_templates(company_id, id) ON DELETE RESTRICT ON UPDATE RESTRICT,
     CONSTRAINT ex_fstv_published_no_overlap EXCLUDE USING gist (
-        company_id WITH OPERATOR(extensions.=),
-        template_id WITH OPERATOR(extensions.=),
+        company_id extensions.gist_uuid_ops WITH =,
+        template_id extensions.gist_uuid_ops WITH =,
         daterange(effective_from, COALESCE(effective_to, '9999-12-31'::date), '[]') WITH &&
     ) WHERE (status = 'PUBLISHED')
 );
@@ -101,8 +101,8 @@ CREATE TABLE IF NOT EXISTS core.cashflow_statement_template_versions (
     CONSTRAINT fk_cfstv_tpl FOREIGN KEY (company_id, template_id)
         REFERENCES core.cashflow_statement_templates(company_id, id) ON DELETE RESTRICT ON UPDATE RESTRICT,
     CONSTRAINT ex_cfstv_published_no_overlap EXCLUDE USING gist (
-        company_id WITH OPERATOR(extensions.=),
-        template_id WITH OPERATOR(extensions.=),
+        company_id extensions.gist_uuid_ops WITH =,
+        template_id extensions.gist_uuid_ops WITH =,
         daterange(effective_from, COALESCE(effective_to, '9999-12-31'::date), '[]') WITH &&
     ) WHERE (status = 'PUBLISHED')
 );
@@ -126,9 +126,9 @@ CREATE TABLE IF NOT EXISTS core.exchange_rates (
     CONSTRAINT fk_er_to_curr FOREIGN KEY (to_currency_code)
         REFERENCES core.currencies(iso_code) ON DELETE RESTRICT ON UPDATE RESTRICT,
     CONSTRAINT ex_er_no_overlap EXCLUDE USING gist (
-        company_id WITH OPERATOR(extensions.=),
-        from_currency_code WITH OPERATOR(extensions.=),
-        to_currency_code WITH OPERATOR(extensions.=),
+        company_id extensions.gist_uuid_ops WITH =,
+        from_currency_code extensions.gist_text_ops WITH =,
+        to_currency_code extensions.gist_text_ops WITH =,
         daterange(effective_from, effective_to, '[]') WITH &&
     )
 );
@@ -192,8 +192,8 @@ CREATE TABLE IF NOT EXISTS core.tax_rules (
     CONSTRAINT fk_tr_company FOREIGN KEY (workspace_id, company_id)
         REFERENCES core.companies(workspace_id, id) ON DELETE RESTRICT ON UPDATE RESTRICT,
     CONSTRAINT ex_tr_no_overlap EXCLUDE USING gist (
-        company_id WITH OPERATOR(extensions.=),
-        rule_code WITH OPERATOR(extensions.=),
+        company_id extensions.gist_uuid_ops WITH =,
+        rule_code extensions.gist_text_ops WITH =,
         daterange(effective_from, effective_to, '[]') WITH &&
     )
 );

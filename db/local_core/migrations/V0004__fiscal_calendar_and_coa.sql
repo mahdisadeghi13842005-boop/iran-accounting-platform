@@ -43,7 +43,7 @@ CREATE TABLE IF NOT EXISTS core.fiscal_years (
     CONSTRAINT fk_fy_company FOREIGN KEY (workspace_id, company_id)
         REFERENCES core.companies(workspace_id, id) ON DELETE RESTRICT ON UPDATE RESTRICT,
     CONSTRAINT ex_fy_no_overlap EXCLUDE USING gist (
-        company_id WITH OPERATOR(extensions.=),
+        company_id extensions.gist_uuid_ops WITH =,
         daterange(start_date, end_date, '[]') WITH &&
     )
 );
@@ -68,8 +68,8 @@ CREATE TABLE IF NOT EXISTS core.fiscal_periods (
     CONSTRAINT fk_fp_fy FOREIGN KEY (company_id, fiscal_year_id)
         REFERENCES core.fiscal_years(company_id, id) ON DELETE RESTRICT ON UPDATE RESTRICT,
     CONSTRAINT ex_fp_no_overlap EXCLUDE USING gist (
-        company_id WITH OPERATOR(extensions.=),
-        fiscal_year_id WITH OPERATOR(extensions.=),
+        company_id extensions.gist_uuid_ops WITH =,
+        fiscal_year_id extensions.gist_uuid_ops WITH =,
         daterange(start_date, end_date, '[]') WITH &&
     )
 );
