@@ -215,10 +215,18 @@ public sealed partial class StructuralAuditTests(Pg17TestFixture fx)
             tcmd.Parameters.AddWithValue("names", new[]
             {
                 "trg_p0_ledger_enforce_atomic_promotion_commit",
-                "trg_portal_workspaces_guard_epoch",
-                "trg_portal_roles_immutable_system",
-                "trg_e7_block_premature_delete",
-                "trg_e8_block_premature_delete"
+                "trg_e5_guard_epoch",
+                "trg_e5_block_delete",
+                "trg_e5_block_truncate",
+                "trg_e1_immutable_system",
+                "trg_e2_guard_controlled_updates",
+                "trg_e2_cascade_revoke_active_sessions",
+                "trg_e7_state_machine",
+                "trg_e7_block_delete",
+                "trg_e7_block_truncate",
+                "trg_e8_enforce_identity_and_validate_resource",
+                "trg_e8_block_delete",
+                "trg_e8_block_truncate"
             });
             Assert.Null(await tcmd.ExecuteScalarAsync());
         }
@@ -296,18 +304,11 @@ public sealed partial class StructuralAuditTests(Pg17TestFixture fx)
     {
         await using NpgsqlConnection rt = await fx.OpenEdgeAsync("edge_portal_runtime", fx.EdgePortalRuntimePw);
         await using NpgsqlTransaction tx = await rt.BeginTransactionAsync();
-        DateTimeOffset iat = await fx.GetServerClockAsync(rt, tx);
-        await using (NpgsqlCommand ctx = new("SELECT edge_security.set_edge_portal_tx_context(@ws, @uid, 'edge-seal-v1', @iat, 60)", rt, tx))
-        {
-            ctx.Parameters.AddWithValue("ws", Pg17TestFixture.WsA);
-            ctx.Parameters.AddWithValue("uid", Pg17TestFixture.UserA1);
-            ctx.Parameters.AddWithValue("iat", iat);
-            await ctx.ExecuteNonQueryAsync();
-        }
+        await fx.ActivateEdgePortalContextAsync(rt, tx, Pg17TestFixture.WsA, Pg17TestFixture.EdgeCredA1, Pg17TestFixture.CompA1, Pg17TestFixture.EdgeSessionA1);
 
         PostgresException ex = await Assert.ThrowsAsync<PostgresException>(async () =>
         {
-            await using NpgsqlCommand upd = new("UPDATE edge_identity.portal_roles SET display_name = 'hacked' WHERE id = @id", rt, tx);
+            await using NpgsqlCommand upd = new("UPDATE edge_identity.portal_roles SET display_name_fa = 'hacked' WHERE id = @id", rt, tx);
             upd.Parameters.AddWithValue("id", Pg17TestFixture.EdgeRoleSystem);
             await upd.ExecuteNonQueryAsync();
         });

@@ -599,7 +599,7 @@ public sealed class SecurityContractTests(Pg17TestFixture fx)
 
         PostgresException updEx = await Assert.ThrowsAsync<PostgresException>(async () =>
         {
-            await using NpgsqlCommand cmd = new("UPDATE edge_identity.portal_workspaces SET active_primary_epoch = 99 WHERE id = @ws", conn);
+            await using NpgsqlCommand cmd = new("UPDATE edge_identity.edge_sync_epoch_state SET active_primary_epoch = 99 WHERE workspace_id = @ws", conn);
             cmd.Parameters.AddWithValue("ws", Pg17TestFixture.WsA);
             await cmd.ExecuteNonQueryAsync();
         });
@@ -692,7 +692,7 @@ public sealed class SecurityContractTests(Pg17TestFixture fx)
 
         // Verify workspace epoch updated & ledger row APPLIED
         await using NpgsqlConnection su = await fx.OpenEdgeSuperuserAsync();
-        await using (NpgsqlCommand q = new("SELECT active_primary_epoch, active_primary_node_id FROM edge_identity.portal_workspaces WHERE id = @ws", su))
+        await using (NpgsqlCommand q = new("SELECT active_primary_epoch, active_primary_node_id FROM edge_identity.edge_sync_epoch_state WHERE workspace_id = @ws", su))
         {
             q.Parameters.AddWithValue("ws", Pg17TestFixture.WsA);
             await using NpgsqlDataReader r = await q.ExecuteReaderAsync();
@@ -701,10 +701,8 @@ public sealed class SecurityContractTests(Pg17TestFixture fx)
             Assert.Equal(Pg17TestFixture.NodeA2, r.GetGuid(1));
         }
 
-        // T-13g-rls1: Verify edge_sync_definer is NOBYPASSRLS and both base tables enforce FORCE RLS
-        await using (NpgsqlCommand rls1 = new("""
-            SELECT rolbypassrls FROM pg_roles WHERE rolname = 'edge_sync_definer';
-            """, su))
+        // T-13g-rls1: Verify edge_sync_definer is NOBYPASSRLS and both physical tables (E5 & E4) enforce FORCE RLS
+        await using (NpgsqlCommand rls1 = new("SELECT rolbypassrls FROM pg_roles WHERE rolname = 'edge_sync_definer'", su))
         {
             Assert.False((bool)(await rls1.ExecuteScalarAsync())!);
         }
@@ -712,7 +710,7 @@ public sealed class SecurityContractTests(Pg17TestFixture fx)
         await using (NpgsqlCommand rls1b = new("""
             SELECT count(*) FROM pg_class c
             JOIN pg_namespace n ON n.oid = c.relnamespace
-            WHERE (n.nspname, c.relname) IN (('edge_identity', 'portal_workspaces'), ('edge_projection', 'report_snapshots'))
+            WHERE (n.nspname, c.relname) IN (('edge_identity', 'edge_sync_epoch_state'), ('edge_identity', 'edge_authorization_snapshots'))
               AND c.relrowsecurity AND c.relforcerowsecurity;
             """, su))
         {
@@ -722,7 +720,7 @@ public sealed class SecurityContractTests(Pg17TestFixture fx)
         // T-13g-rls2: Audit pg_policies — NO competing PERMISSIVE OR policy bypassing workspace scope for edge_sync_definer
         await using (NpgsqlCommand rls2 = new("""
             SELECT count(*) FROM pg_policies
-            WHERE (schemaname, tablename) IN (('edge_identity', 'portal_workspaces'), ('edge_projection', 'report_snapshots'))
+            WHERE (schemaname, tablename) IN (('edge_identity', 'edge_sync_epoch_state'), ('edge_identity', 'edge_authorization_snapshots'))
               AND permissive = 'PERMISSIVE'
               AND 'edge_sync_definer' = ANY(roles)
               AND cmd IN ('SELECT', 'ALL')
@@ -732,47 +730,34 @@ public sealed class SecurityContractTests(Pg17TestFixture fx)
             Assert.Equal(0L, Convert.ToInt64(await rls2.ExecuteScalarAsync(), System.Globalization.CultureInfo.InvariantCulture));
         }
 
-        // T-13g-rls3 & rls4: Under Workspace A mTLS, Workspace B returns strictly 0 rows in BOTH security_invoker views!
-        await using (NpgsqlCommand seedSnap = new("""
-            INSERT INTO edge_projection.company_projections(id, workspace_id, company_code, title, source_epoch)
-            VALUES ('99110000-0000-0000-0000-000000000001', @wsB, 'CB-RLS', 'B Comp', 1)
-            ON CONFLICT DO NOTHING;
-            INSERT INTO edge_projection.report_snapshots(id, workspace_id, company_projection_id, report_code, total_amount, source_epoch)
-            VALUES ('99220000-0000-0000-0000-000000000001', @wsB, '99110000-0000-0000-0000-000000000001', 'TB', 500, 1)
-            ON CONFLICT DO NOTHING;
-            """, su))
+        // T-13g-rls3 & rls4: REAL edge_portal_runtime connection (ZERO SET ROLE!) verifies cross-workspace isolation on E5 & E4 & E6
+        await using (NpgsqlConnection rt = await fx.OpenEdgeAsync("edge_portal_runtime", fx.EdgePortalRuntimePw))
+        await using (NpgsqlTransaction tx = await rt.BeginTransactionAsync())
         {
-            seedSnap.Parameters.AddWithValue("wsB", Pg17TestFixture.WsB);
-            await seedSnap.ExecuteNonQueryAsync();
+            await fx.ActivateEdgePortalContextAsync(rt, tx, Pg17TestFixture.WsA, Pg17TestFixture.EdgeCredA1, Pg17TestFixture.CompA1, Pg17TestFixture.EdgeSessionA1);
+            await using (NpgsqlCommand qE5 = new("SELECT count(*) FROM edge_identity.edge_sync_epoch_state WHERE workspace_id = @wsB", rt, tx))
+            {
+                qE5.Parameters.AddWithValue("wsB", Pg17TestFixture.WsB);
+                Assert.Equal(0L, Convert.ToInt64(await qE5.ExecuteScalarAsync(), System.Globalization.CultureInfo.InvariantCulture));
+            }
+            await using (NpgsqlCommand qE4 = new("SELECT count(*) FROM edge_identity.edge_authorization_snapshots WHERE workspace_id = @wsB", rt, tx))
+            {
+                qE4.Parameters.AddWithValue("wsB", Pg17TestFixture.WsB);
+                Assert.Equal(0L, Convert.ToInt64(await qE4.ExecuteScalarAsync(), System.Globalization.CultureInfo.InvariantCulture));
+            }
+            await using (NpgsqlCommand qE6 = new("SELECT count(*) FROM edge_projection.read_only_projection_snapshots WHERE workspace_id = @wsB", rt, tx))
+            {
+                qE6.Parameters.AddWithValue("wsB", Pg17TestFixture.WsB);
+                Assert.Equal(0L, Convert.ToInt64(await qE6.ExecuteScalarAsync(), System.Globalization.CultureInfo.InvariantCulture));
+            }
+            await tx.RollbackAsync();
         }
 
-        await using (NpgsqlCommand rls3 = new("""
-            DO $$
-            DECLARE
-                v_cnt_epoch bigint;
-                v_cnt_snap bigint;
-            BEGIN
-                -- Verify Option A 51-char CN decoding matches exact UUIDs in cloud_edge
-                IF char_length(@cnA) <> 51 THEN
-                    RAISE EXCEPTION 'Expected 51-char Option A CN';
-                END IF;
-                IF edge_security.decode_b64url_uuid(split_part(@cnA, ':', 2)) <> @wsA::uuid THEN
-                    RAISE EXCEPTION 'Option A workspace UUID decode mismatch';
-                END IF;
-                -- Probe visibility scoped as edge_sync_definer (FORCE RLS + NOBYPASSRLS)
-                SET LOCAL ROLE edge_sync_definer;
-                SELECT count(*) INTO v_cnt_epoch FROM edge_identity.edge_sync_epoch_state WHERE workspace_id = @wsB::uuid;
-                SELECT count(*) INTO v_cnt_snap FROM edge_projection.edge_authorization_snapshots WHERE workspace_id = @wsB::uuid;
-                RESET ROLE;
-                IF v_cnt_epoch <> 0 OR v_cnt_snap <> 0 THEN
-                    RAISE EXCEPTION 'Cross-workspace leak: epoch=%, snap=%', v_cnt_epoch, v_cnt_snap;
-                END IF;
-            END $$;
-            """.Replace("@cnA", $"'{Pg17TestFixture.BuildOptionACn(Pg17TestFixture.WsA, Pg17TestFixture.NodeA1)}'", StringComparison.Ordinal)
-               .Replace("@wsA", $"'{Pg17TestFixture.WsA}'", StringComparison.Ordinal)
-               .Replace("@wsB", $"'{Pg17TestFixture.WsB}'", StringComparison.Ordinal), su))
+        // T-13g-rls4: REAL mTLS edge_sync_ingestor verifies Option A 51-char CN decodes strictly to WsA (not WsB)
+        await using (NpgsqlConnection syncConn = await ds.OpenConnectionAsync())
+        await using (NpgsqlCommand wsChk = new("SELECT edge_security.mtls_verified_workspace_id()", syncConn))
         {
-            await rls3.ExecuteNonQueryAsync();
+            Assert.Equal(Pg17TestFixture.WsA, (Guid)(await wsChk.ExecuteScalarAsync())!);
         }
     }
 

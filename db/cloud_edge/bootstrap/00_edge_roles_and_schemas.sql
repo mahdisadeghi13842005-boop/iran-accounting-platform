@@ -1,4 +1,4 @@
--- CloudEdge Bootstrap: roles, schemas, extensions, timeouts, and baseline privileges
+-- CloudEdge Bootstrap (R1.9): roles, 6 schemas, extensions, timeouts, and baseline privileges
 -- Executed as cluster superuser via psql with -v ON_ERROR_STOP=1 and password variables:
 --   pw_edge_schema_migrator, pw_edge_portal_runtime, pw_edge_sync_ingestor, pw_edge_backup_db
 
@@ -47,11 +47,13 @@ ALTER ROLE edge_backup_db WITH LOGIN REPLICATION NOINHERIT PASSWORD :'pw_edge_ba
 -- Backup monitoring membership: strictly INHERIT TRUE, SET FALSE, ADMIN FALSE
 GRANT pg_read_all_stats TO edge_backup_db WITH INHERIT TRUE, SET FALSE, ADMIN FALSE;
 
--- Backup execution functions granted solely to edge_backup_db
+-- 6 pg_catalog backup functions granted solely to edge_backup_db
 GRANT EXECUTE ON FUNCTION pg_catalog.pg_backup_start(text, boolean) TO edge_backup_db;
 GRANT EXECUTE ON FUNCTION pg_catalog.pg_backup_stop(boolean) TO edge_backup_db;
 GRANT EXECUTE ON FUNCTION pg_catalog.pg_switch_wal() TO edge_backup_db;
 GRANT EXECUTE ON FUNCTION pg_catalog.pg_create_restore_point(text) TO edge_backup_db;
+GRANT EXECUTE ON FUNCTION pg_catalog.pg_current_wal_lsn() TO edge_backup_db;
+GRANT EXECUTE ON FUNCTION pg_catalog.pg_control_checkpoint() TO edge_backup_db;
 
 -- Role-level Timeout Policies
 ALTER ROLE edge_schema_migrator SET transaction_timeout = '300s';
@@ -74,7 +76,7 @@ ALTER ROLE edge_backup_db SET statement_timeout = '120s';
 ALTER ROLE edge_backup_db SET idle_in_transaction_session_timeout = '30s';
 ALTER ROLE edge_backup_db SET lock_timeout = '10s';
 
--- Schema ownership & privileges (no CREATE for non-migrators)
+-- Schema ownership & privileges (no CREATE for non-migrators; zero USAGE for edge_backup_db)
 ALTER SCHEMA edge_meta OWNER TO edge_schema_migrator;
 ALTER SCHEMA edge_security OWNER TO edge_schema_migrator;
 ALTER SCHEMA edge_identity OWNER TO edge_schema_migrator;

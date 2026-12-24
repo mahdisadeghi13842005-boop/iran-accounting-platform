@@ -549,7 +549,7 @@ jobs:
           docker exec ah-cloud-edge-pg17 psql -U postgres -d cloud_edge_db -v ON_ERROR_STOP=1 -c \
             "SELECT e.extname, n.nspname, e.extversion, has_function_privilege('edge_security_definer', 'extensions.ssl_client_dn_field(text)', 'EXECUTE') AS secdef_exec, has_function_privilege('edge_portal_runtime', 'extensions.ssl_client_dn_field(text)', 'EXECUTE') AS runtime_exec FROM pg_extension e JOIN pg_namespace n ON n.oid = e.extnamespace WHERE e.extname = 'sslinfo';"
 
-      - name: Run full PostgreSQL 17 Security Integration Suite (AUDIT, B-01..03, S-01..08, T-01..18)
+      - name: Run full PostgreSQL 17 Security Integration Suite (Sections 3, 4, 5 + Unicode Parity)
         shell: bash
         env:
           AH_PG_LOCAL_HOST: "127.0.0.1"
@@ -559,11 +559,19 @@ jobs:
           AH_PG_EDGE_PORT: "55433"
           AH_PG_EDGE_DB: "cloud_edge_db"
           AH_MTLS_DIR: "${{ runner.temp }}/ah-mtls"
-        run: >
-          dotnet test tests/AccountantHub.Tests.Integration/AccountantHub.Tests.Integration.csproj
-          --configuration Release
-          --verbosity normal
-          --logger "trx;LogFileName=postgres17-security-gate.trx"
+        run: |
+          set -euo pipefail
+          echo "=== libicu version in PG17 container ==="
+          docker exec ah-cloud-edge-pg17 sh -c 'ldd "$(which postgres)" | grep -i icu || true'
+          echo "=== libicu version on Ubuntu runner (.NET 10 host) ==="
+          ldconfig -p | grep -i 'libicuuc' || true
+          echo "=== PG17 und-x-icu collversion vs actual ==="
+          docker exec ah-cloud-edge-pg17 psql -U postgres -d cloud_edge_db -c \
+            "SELECT collname, collversion, pg_catalog.pg_collation_actual_version(oid) AS actual_version FROM pg_catalog.pg_collation WHERE oid = pg_catalog.to_regcollation('pg_catalog.\"und-x-icu\"');"
+          dotnet test tests/AccountantHub.Tests.Integration/AccountantHub.Tests.Integration.csproj \
+            --configuration Release \
+            --verbosity normal \
+            --logger "trx;LogFileName=postgres17-security-gate.trx"
 
       - name: Upload PostgreSQL 17 Security Gate Test Results
         if: always()
@@ -580,3 +588,285 @@ jobs:
             echo "=== $ctr logs ==="
             docker logs --tail 50 "$ctr" 2>&1 || true
           done
+
+  postgres17-pitr-sandbox-b04:
+    name: B-04 Real PITR Sandbox (PostgreSQL 17.12 + pgBackRest 2.54+)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run full real pgBackRest PITR Sandbox experiment (B-04)
+        shell: bash
+        run: |
+          set -euo pipefail
+          WORK="$RUNNER_TEMP/ah-b04"
+          mkdir -p "$WORK"
+          REPORT="$WORK/b04-pitr-report.txt"
+          exec > >(tee -a "$REPORT") 2>&1
+
+          echo "=== B-04 PITR SANDBOX START ==="
+          echo "UTC_TIME=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+
+          cat > "$WORK/Dockerfile" << 'EOF'
+          FROM postgres:17
+          RUN apt-get update && apt-get install -y --no-install-recommends pgbackrest openssl && rm -rf /var/lib/apt/lists/*
+          RUN groupadd -r ah_edge_backup_svc && useradd -r -g ah_edge_backup_svc -G postgres -s /bin/bash -m ah_edge_backup_svc
+          EOF
+
+          docker build -t ah-pg17-b04:local "$WORK"
+          echo "=== Installed Versions ==="
+          docker run --rm ah-pg17-b04:local postgres --version
+          docker run --rm ah-pg17-b04:local pgbackrest version
+
+          SU_PW="$(openssl rand -hex 20)"
+          MIG_PW="$(openssl rand -hex 20)"
+          RT_PW="$(openssl rand -hex 20)"
+          SYNC_PW="$(openssl rand -hex 20)"
+          BKP_PW="$(openssl rand -hex 20)"
+          REPO_CIPHER_PW="$(openssl rand -hex 32)"
+          echo "::add-mask::$SU_PW"
+          echo "::add-mask::$MIG_PW"
+          echo "::add-mask::$RT_PW"
+          echo "::add-mask::$SYNC_PW"
+          echo "::add-mask::$BKP_PW"
+          echo "::add-mask::$REPO_CIPHER_PW"
+
+          mkdir -p "$WORK/repo" "$WORK/conf" "$WORK/db"
+          cp -r db/cloud_edge "$WORK/db/"
+
+          cat > "$WORK/conf/pgbackrest.conf" << EOF
+          [global]
+          repo1-path=/var/lib/pgbackrest
+          repo1-cipher-type=aes-256-cbc
+          repo1-cipher-pass=${REPO_CIPHER_PW}
+          repo1-retention-full=2
+          log-level-console=info
+          start-fast=y
+
+          [cloud_edge]
+          pg1-path=/var/lib/postgresql/data
+          pg1-port=5432
+          pg1-socket-path=/var/run/postgresql
+          pg1-database=cloud_edge_db
+          pg1-user=edge_backup_db
+          EOF
+
+          docker run -d --name ah-b04-primary \
+            -e POSTGRES_DB=cloud_edge_db \
+            -e POSTGRES_PASSWORD="$SU_PW" \
+            -e PGPASSWORD="$BKP_PW" \
+            -v "$WORK/conf/pgbackrest.conf:/etc/pgbackrest/pgbackrest.conf:ro" \
+            -v "$WORK/repo:/var/lib/pgbackrest" \
+            -v "$WORK/db/cloud_edge:/opt/cloud_edge:ro" \
+            ah-pg17-b04:local \
+            -c archive_mode=on \
+            -c "archive_command=pgbackrest --stanza=cloud_edge archive-push %p" \
+            -c wal_level=replica \
+            -c max_wal_senders=5 \
+            -c password_encryption=scram-sha-256
+
+          # Wait for 2 consecutive psql checks
+          consec=0
+          for i in $(seq 1 40); do
+            if docker exec -e PGPASSWORD="$SU_PW" ah-b04-primary psql -h 127.0.0.1 -U postgres -d cloud_edge_db -tAc "SELECT 1;" >/dev/null 2>&1; then
+              consec=$((consec + 1))
+              [ "$consec" -ge 2 ] && break
+            else
+              consec=0
+            fi
+            sleep 1
+          done
+          [ "$consec" -ge 2 ]
+
+          # Grant OS group-read on PGDATA & write on pgbackrest repo for ah_edge_backup_svc
+          docker exec ah-b04-primary sh -c "
+            chown -R postgres:postgres /var/lib/pgbackrest && chmod 750 /var/lib/pgbackrest
+            chmod 640 /etc/pgbackrest/pgbackrest.conf && chown postgres:ah_edge_backup_svc /etc/pgbackrest/pgbackrest.conf
+            chmod -R g+rX /var/lib/postgresql/data
+          "
+
+          # Bootstrap & run E0001..E0004 & hardening
+          docker exec -i ah-b04-primary psql -U postgres -d cloud_edge_db -v ON_ERROR_STOP=1 \
+            -v pw_edge_schema_migrator="$MIG_PW" \
+            -v pw_edge_portal_runtime="$RT_PW" \
+            -v pw_edge_sync_ingestor="$SYNC_PW" \
+            -v pw_edge_backup_db="$BKP_PW" \
+            < db/cloud_edge/bootstrap/00_edge_roles_and_schemas.sql
+
+          for f in db/cloud_edge/migrations/E*.sql; do
+            fname="$(basename "$f")"
+            ver="${fname%%__*}"
+            sha="$(sha256sum "$f" | awk '{print $1}')"
+            {
+              echo "SELECT set_config('app.migration_mode', 'ON', true);"
+              cat "$f"
+              echo "INSERT INTO edge_meta.__edge_schema_migrations(version, file_name, sha256) VALUES ('$ver', '$fname', '$sha');"
+            } | docker exec -i -e PGPASSWORD="$MIG_PW" ah-b04-primary \
+              psql -h 127.0.0.1 -U edge_schema_migrator -d cloud_edge_db --single-transaction -v ON_ERROR_STOP=1
+          done
+
+          docker exec -i ah-b04-primary psql -U postgres -d cloud_edge_db -v ON_ERROR_STOP=1 \
+            < db/cloud_edge/bootstrap/02_edge_post_migration_hardening.sql
+
+          # Configure peer/trust local socket for edge_backup_db (test keeps scram on TCP)
+          docker exec ah-b04-primary sh -c "
+            sed -i '1i local cloud_edge_db edge_backup_db trust' /var/lib/postgresql/data/pg_hba.conf
+            sed -i '1i local all postgres trust' /var/lib/postgresql/data/pg_hba.conf
+          "
+          docker exec ah-b04-primary psql -U postgres -d cloud_edge_db -c "SELECT pg_reload_conf();"
+
+          # === EMPIRICAL EXPERIMENT 1: WITHOUT pg_checkpoint & pg_read_all_settings ===
+          echo "=== EMPIRICAL TEST 1: pgBackRest WITHOUT pg_checkpoint & pg_read_all_settings ==="
+          EXP1_OUT=0
+          if docker exec -u postgres ah-b04-primary pgbackrest --stanza=cloud_edge stanza-create; then
+            echo "EXP1_STANZA_CREATE=OK"
+          else
+            EXP1_OUT=$?
+            echo "EXP1_STANZA_CREATE=FAIL (exit=$EXP1_OUT)"
+          fi
+          if docker exec -u postgres ah-b04-primary pgbackrest --stanza=cloud_edge check; then
+            echo "EXP1_CHECK=OK"
+          else
+            echo "EXP1_CHECK=FAIL"
+          fi
+          if docker exec -u postgres ah-b04-primary pgbackrest --stanza=cloud_edge backup --type=full; then
+            echo "EXP1_FULL_BACKUP=OK"
+          else
+            echo "EXP1_FULL_BACKUP=FAIL"
+          fi
+
+          # Grant pg_checkpoint and pg_read_all_settings ONLY if needed, with INHERIT TRUE, SET FALSE, ADMIN FALSE
+          echo "=== EMPIRICAL TEST 2: Granting pg_checkpoint & pg_read_all_settings if needed ==="
+          if ! docker exec -u postgres ah-b04-primary pgbackrest --stanza=cloud_edge info --output=text | grep -q "full backup:"; then
+            echo "Granting pg_checkpoint and pg_read_all_settings with INHERIT TRUE, SET FALSE, ADMIN FALSE..."
+            docker exec ah-b04-primary psql -U postgres -d cloud_edge_db -v ON_ERROR_STOP=1 -c \
+              "GRANT pg_checkpoint TO edge_backup_db WITH INHERIT TRUE, SET FALSE, ADMIN FALSE; GRANT pg_read_all_settings TO edge_backup_db WITH INHERIT TRUE, SET FALSE, ADMIN FALSE;"
+            echo "=== Secret-leakage audit of pg_settings visible to edge_backup_db ==="
+            docker exec -e PGPASSWORD="$BKP_PW" ah-b04-primary psql -h 127.0.0.1 -U edge_backup_db -d cloud_edge_db -c \
+              "SELECT name, setting FROM pg_settings WHERE name ~* 'pass|secret|key' AND setting <> '' ORDER BY name;"
+            docker exec -u postgres ah-b04-primary pgbackrest --stanza=cloud_edge check
+            docker exec -u postgres ah-b04-primary pgbackrest --stanza=cloud_edge backup --type=full
+          else
+            echo "EMPIRICAL_RESULT: pgBackRest 2.54+ succeeded WITHOUT pg_checkpoint or pg_read_all_settings!"
+          fi
+
+          # Negative check: prove edge_backup_db is denied 42501 on ALL 14 tables & ALL 6 schemas!
+          echo "=== VERIFY 42501 ON ALL 14 TABLES FOR edge_backup_db ==="
+          DENIED_COUNT=0
+          for tbl in \
+            edge_meta.__edge_schema_migrations \
+            edge_identity._internal_edge_seal_keys \
+            edge_identity._internal_edge_node_secrets \
+            edge_identity._internal_edge_promotion_pubkeys \
+            edge_identity._internal_edge_used_nonces \
+            edge_identity._internal_edge_p0_promotion_ledger \
+            edge_identity.portal_roles \
+            edge_identity.portal_user_credentials \
+            edge_identity.portal_sessions \
+            edge_identity.edge_authorization_snapshots \
+            edge_identity.edge_sync_epoch_state \
+            edge_projection.read_only_projection_snapshots \
+            edge_staging.portal_upload_buffers \
+            edge_staging.edge_audit_event_outbox; do
+            err="$(docker exec -e PGPASSWORD="$BKP_PW" ah-b04-primary psql -h 127.0.0.1 -U edge_backup_db -d cloud_edge_db -v ON_ERROR_STOP=1 -c "SELECT count(*) FROM ${tbl};" 2>&1 || true)"
+            if echo "$err" | grep -q "permission denied"; then
+              DENIED_COUNT=$((DENIED_COUNT + 1))
+            else
+              echo "ERROR: edge_backup_db NOT denied on $tbl: $err"
+              exit 1
+            fi
+          done
+          echo "DENIED_42501_COUNT=${DENIED_COUNT}/14"
+          [ "$DENIED_COUNT" -eq 14 ]
+
+          # Seed Pre-PITR rows
+          echo "=== SEED PRE-PITR DATA & RESTORE POINT ah_b04_target ==="
+          docker exec ah-b04-primary psql -U postgres -d cloud_edge_db -v ON_ERROR_STOP=1 -c "
+            INSERT INTO edge_identity.edge_sync_epoch_state(workspace_id, active_primary_node_id, active_primary_epoch, workspace_status)
+            VALUES ('11111111-1111-1111-1111-111111111111', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 1, 'ACTIVE');
+            INSERT INTO edge_projection.read_only_projection_snapshots(id, workspace_id, company_id, projection_type, title_fa, payload_json, content_sha256, source_epoch)
+            VALUES ('10000000-0000-0000-0000-000000000001', '11111111-1111-1111-1111-111111111111', '30000000-0000-0000-0000-000000000001', 'KPI_SUMMARY', 'PRE_PITR_ROW', '{\"phase\":\"pre\"}'::jsonb, pg_catalog.sha256('pre'::bytea), 1);
+          "
+          RP_LSN="$(docker exec -e PGPASSWORD="$BKP_PW" ah-b04-primary psql -h 127.0.0.1 -U edge_backup_db -d cloud_edge_db -tAc "SELECT pg_create_restore_point('ah_b04_target');")"
+          RP_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          echo "RESTORE_POINT=ah_b04_target | LSN=$RP_LSN | UTC=$RP_TIME"
+
+          # Insert Post-PITR Canary row & switch WAL
+          docker exec ah-b04-primary psql -U postgres -d cloud_edge_db -v ON_ERROR_STOP=1 -c "
+            INSERT INTO edge_projection.read_only_projection_snapshots(id, workspace_id, company_id, projection_type, title_fa, payload_json, content_sha256, source_epoch)
+            VALUES ('99999999-9999-9999-9999-999999999999', '11111111-1111-1111-1111-111111111111', '30000000-0000-0000-0000-000000000001', 'KPI_SUMMARY', 'POST_PITR_CANARY', '{\"phase\":\"canary\"}'::jsonb, pg_catalog.sha256('canary'::bytea), 1);
+          "
+          docker exec -e PGPASSWORD="$BKP_PW" ah-b04-primary psql -h 127.0.0.1 -U edge_backup_db -d cloud_edge_db -tAc "SELECT pg_switch_wal();"
+          sleep 2
+          echo "=== pg_stat_archiver ==="
+          docker exec -e PGPASSWORD="$BKP_PW" ah-b04-primary psql -h 127.0.0.1 -U edge_backup_db -d cloud_edge_db -c "SELECT archived_count, last_archived_wal, failed_count FROM pg_stat_archiver;"
+
+          echo "=== pgBackRest backup info ==="
+          docker exec -u postgres ah-b04-primary pgbackrest --stanza=cloud_edge info
+
+          # Inspect backup_label & tablespace_map evidence
+          echo "=== Verify backup_label in pg_backup_start/stop manifest ==="
+          docker exec -e PGPASSWORD="$BKP_PW" ah-b04-primary psql -h 127.0.0.1 -U edge_backup_db -d cloud_edge_db -tAc "SELECT pg_backup_start('b04_manifest_check', true);"
+          docker exec -e PGPASSWORD="$BKP_PW" ah-b04-primary psql -h 127.0.0.1 -U edge_backup_db -d cloud_edge_db -tAc "SELECT labelfile FROM pg_backup_stop(false);"
+          docker exec -e PGPASSWORD="$BKP_PW" ah-b04-primary psql -h 127.0.0.1 -U edge_backup_db -d cloud_edge_db -tAc "SELECT pg_switch_wal();"
+          sleep 2
+
+          # === ISOLATED PITR RESTORE INTO SECOND SANDBOX CONTAINER ===
+          echo "=== RESTORING TO ISOLATED SANDBOX ah-b04-pitr ==="
+          T0="$(date +%s)"
+          mkdir -p "$WORK/pitr-data"
+          sudo chown 999:999 "$WORK/pitr-data"
+          sudo chmod 700 "$WORK/pitr-data"
+          sudo chown -R 999:999 "$WORK/repo"
+          docker run --rm --user postgres \
+            -v "$WORK/conf/pgbackrest.conf:/etc/pgbackrest/pgbackrest.conf:ro" \
+            -v "$WORK/repo:/var/lib/pgbackrest:ro" \
+            -v "$WORK/pitr-data:/var/lib/postgresql/data" \
+            ah-pg17-b04:local \
+            pgbackrest --stanza=cloud_edge --delta --type=name --target=ah_b04_target --target-action=promote restore
+
+          docker run -d --name ah-b04-pitr \
+            -v "$WORK/conf/pgbackrest.conf:/etc/pgbackrest/pgbackrest.conf:ro" \
+            -v "$WORK/repo:/var/lib/pgbackrest:ro" \
+            -v "$WORK/pitr-data:/var/lib/postgresql/data" \
+            ah-pg17-b04:local \
+            -c archive_mode=off -c listen_addresses=127.0.0.1
+
+          pitr_ok=0
+          for i in $(seq 1 40); do
+            if docker exec ah-b04-pitr psql -U postgres -d cloud_edge_db -tAc "SELECT pg_is_in_recovery();" 2>/dev/null | grep -q "^f$"; then
+              pitr_ok=1
+              break
+            fi
+            sleep 1
+          done
+          [ "$pitr_ok" -eq 1 ]
+          T1="$(date +%s)"
+          RTO_SECS="$((T1 - T0))"
+          echo "RTO_SECONDS=$RTO_SECS"
+
+          # Verify recovered database invariants
+          TBL_CNT="$(docker exec ah-b04-pitr psql -U postgres -d cloud_edge_db -tAc "SELECT count(*) FROM pg_tables WHERE schemaname IN ('edge_meta','edge_security','edge_identity','edge_projection','edge_staging');")"
+          RLS_CNT="$(docker exec ah-b04-pitr psql -U postgres -d cloud_edge_db -tAc "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE c.relkind='r' AND n.nspname IN ('edge_identity','edge_projection','edge_staging') AND c.relrowsecurity AND c.relforcerowsecurity;")"
+          PRE_CNT="$(docker exec ah-b04-pitr psql -U postgres -d cloud_edge_db -tAc "SELECT count(*) FROM edge_projection.read_only_projection_snapshots WHERE id='10000000-0000-0000-0000-000000000001';")"
+          POST_CNT="$(docker exec ah-b04-pitr psql -U postgres -d cloud_edge_db -tAc "SELECT count(*) FROM edge_projection.read_only_projection_snapshots WHERE id='99999999-9999-9999-9999-999999999999';")"
+
+          echo "RECOVERED_TABLES=${TBL_CNT}"
+          echo "RECOVERED_FORCE_RLS=${RLS_CNT}"
+          echo "RECOVERED_PRE_PITR_ROWS=${PRE_CNT}"
+          echo "RECOVERED_POST_PITR_CANARY_ROWS=${POST_CNT}"
+
+          [ "$TBL_CNT" -eq 14 ]
+          [ "$RLS_CNT" -eq 13 ]
+          [ "$PRE_CNT" -eq 1 ]
+          [ "$POST_CNT" -eq 0 ]
+          echo "=== B-04 PITR SANDBOX PASSED ==="
+
+      - name: Upload B-04 PITR Sandbox Evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wp4-3-b04-pitr-sandbox-evidence
+          path: "${{ runner.temp }}/ah-b04/b04-pitr-report.txt"

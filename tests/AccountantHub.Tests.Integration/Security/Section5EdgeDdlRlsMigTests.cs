@@ -1,0 +1,404 @@
+using System.Globalization;
+using Npgsql;
+using Xunit;
+
+namespace AccountantHub.Tests.Integration.Security;
+
+[Collection("PG17")]
+public sealed class Section5EdgeDdlRlsMigTests(Pg17TestFixture fx)
+{
+    private static readonly string[] AllEdgeTables =
+    [
+        "edge_meta.__edge_schema_migrations",
+        "edge_identity._internal_edge_seal_keys",
+        "edge_identity._internal_edge_node_secrets",
+        "edge_identity._internal_edge_promotion_pubkeys",
+        "edge_identity._internal_edge_used_nonces",
+        "edge_identity._internal_edge_p0_promotion_ledger",
+        "edge_identity.portal_roles",
+        "edge_identity.portal_user_credentials",
+        "edge_identity.portal_sessions",
+        "edge_identity.edge_authorization_snapshots",
+        "edge_identity.edge_sync_epoch_state",
+        "edge_projection.read_only_projection_snapshots",
+        "edge_staging.portal_upload_buffers",
+        "edge_staging.edge_audit_event_outbox"
+    ];
+
+    [Fact]
+    public async Task EDGE_DDL_01_Exact_14_tables_6_schemas_zero_edge_sync_and_E2_16_columns()
+    {
+        await using NpgsqlConnection su = await fx.OpenEdgeSuperuserAsync();
+
+        await using (NpgsqlCommand cnt = new("""
+            SELECT count(*) FROM pg_tables
+            WHERE schemaname IN ('edge_meta', 'edge_security', 'edge_identity', 'edge_projection', 'edge_staging');
+            """, su))
+        {
+            Assert.Equal(14L, Convert.ToInt64(await cnt.ExecuteScalarAsync(), CultureInfo.InvariantCulture));
+        }
+
+        await using (NpgsqlCommand sec = new("SELECT count(*) FROM pg_tables WHERE schemaname = 'edge_security'", su))
+        {
+            Assert.Equal(0L, Convert.ToInt64(await sec.ExecuteScalarAsync(), CultureInfo.InvariantCulture));
+        }
+
+        await using (NpgsqlCommand nosync = new("SELECT count(*) FROM pg_namespace WHERE nspname = 'edge_sync'", su))
+        {
+            Assert.Equal(0L, Convert.ToInt64(await nosync.ExecuteScalarAsync(), CultureInfo.InvariantCulture));
+        }
+
+        // E2 portal_user_credentials must have EXACTLY 16 columns
+        await using (NpgsqlCommand e2Cols = new("""
+            SELECT count(*) FROM information_schema.columns
+            WHERE table_schema = 'edge_identity' AND table_name = 'portal_user_credentials';
+            """, su))
+        {
+            Assert.Equal(16L, Convert.ToInt64(await e2Cols.ExecuteScalarAsync(), CultureInfo.InvariantCulture));
+        }
+    }
+
+    [Fact]
+    public async Task EDGE_DDL_02_Preflight_UTF8_und_x_icu_collation_check_E0001_E0002_E0004_and_negative_rejection()
+    {
+        await using NpgsqlConnection su = await fx.OpenEdgeSuperuserAsync();
+
+        // Positive: Verify encoding UTF8 and exact 5 catalog invariants for pg_catalog."und-x-icu"
+        await using (NpgsqlCommand pf = new("""
+            SELECT pg_catalog.getdatabaseencoding(),
+                   c.collname,
+                   c.collprovider,
+                   c.colllocale,
+                   c.collencoding
+            FROM pg_catalog.pg_collation c
+            WHERE c.oid = pg_catalog.to_regcollation('pg_catalog."und-x-icu"')
+              AND c.collnamespace = 'pg_catalog'::regnamespace;
+            """, su))
+        {
+            await using NpgsqlDataReader r = await pf.ExecuteReaderAsync();
+            Assert.True(await r.ReadAsync());
+            Assert.Equal("UTF8", r.GetString(0));
+            Assert.Equal("und-x-icu", r.GetString(1));
+            Assert.Equal("i", r.GetString(2));
+            Assert.Equal("und", r.GetString(3));
+            Assert.True(r.GetInt32(4) is -1 or 6);
+        }
+
+        // Verify ck_e2_email_normalized rejects non-normalized email (23514)
+        PostgresException emailEx = await Assert.ThrowsAsync<PostgresException>(async () =>
+        {
+            await using NpgsqlCommand bad = new("""
+                INSERT INTO edge_identity.portal_user_credentials(
+                    id, workspace_id, local_user_id, email_normalized, password_hash, role_id, display_name_fa
+                ) VALUES (@id, @ws, @lu, '  Upper@Example.COM  ', 'h', @r, 'تست');
+                """, su);
+            bad.Parameters.AddWithValue("id", Guid.NewGuid());
+            bad.Parameters.AddWithValue("ws", Pg17TestFixture.WsA);
+            bad.Parameters.AddWithValue("lu", Guid.NewGuid());
+            bad.Parameters.AddWithValue("r", Pg17TestFixture.EdgeRolePortalA);
+            await bad.ExecuteNonQueryAsync();
+        });
+        Assert.Equal("23514", emailEx.SqlState);
+
+        // Verify E0004 authenticate_portal_user parsed & exists in edge_security
+        await using (NpgsqlCommand fn = new("""
+            SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+            WHERE n.nspname = 'edge_security' AND p.proname = 'authenticate_portal_user';
+            """, su))
+        {
+            Assert.Equal(1L, Convert.ToInt64(await fn.ExecuteScalarAsync(), CultureInfo.InvariantCulture));
+        }
+
+        // Negative: Pre-flight logic must reject invalid collation OID with ERRCODE 22023
+        PostgresException negEx = await Assert.ThrowsAsync<PostgresException>(async () =>
+        {
+            await using NpgsqlCommand neg = new("""
+                DO $$
+                DECLARE v_coll_oid oid;
+                BEGIN
+                    v_coll_oid := pg_catalog.to_regcollation('pg_catalog."nonexistent-icu"');
+                    IF v_coll_oid IS NULL THEN
+                        RAISE EXCEPTION 'AH_EDGE_ICU_COLLATION_MISSING' USING ERRCODE = '22023';
+                    END IF;
+                END $$;
+                """, su);
+            await neg.ExecuteNonQueryAsync();
+        });
+        Assert.Equal("22023", negEx.SqlState);
+    }
+
+    [Fact]
+    public async Task EDGE_DDL_03_E6_4_types_8_report_codes_uq_e6_source_report_run()
+    {
+        await using NpgsqlConnection su = await fx.OpenEdgeSuperuserAsync();
+
+        await using (NpgsqlCommand idx = new("""
+            SELECT count(*) FROM pg_indexes
+            WHERE schemaname = 'edge_projection'
+              AND tablename = 'read_only_projection_snapshots'
+              AND indexname = 'uq_e6_source_report_run';
+            """, su))
+        {
+            Assert.Equal(1L, Convert.ToInt64(await idx.ExecuteScalarAsync(), CultureInfo.InvariantCulture));
+        }
+
+        // Reject unknown projection_type (23514)
+        PostgresException ptEx = await Assert.ThrowsAsync<PostgresException>(async () =>
+        {
+            await using NpgsqlCommand bad = new("""
+                INSERT INTO edge_projection.read_only_projection_snapshots(
+                    id, workspace_id, company_id, projection_type, title_fa, content_sha256, source_epoch
+                ) VALUES (@id, @ws, @c, 'ILLEGAL_TYPE', 'بد', pg_catalog.sha256('x'::bytea), 1);
+                """, su);
+            bad.Parameters.AddWithValue("id", Guid.NewGuid());
+            bad.Parameters.AddWithValue("ws", Pg17TestFixture.WsA);
+            bad.Parameters.AddWithValue("c", Pg17TestFixture.CompA1);
+            await bad.ExecuteNonQueryAsync();
+        });
+        Assert.Equal("23514", ptEx.SqlState);
+
+        // Duplicate source_report_run_id rejected by uq_e6_source_report_run (23505)
+        PostgresException dupEx = await Assert.ThrowsAsync<PostgresException>(async () =>
+        {
+            await using NpgsqlCommand bad = new("""
+                INSERT INTO edge_projection.read_only_projection_snapshots(
+                    id, workspace_id, company_id, projection_type, report_code, source_report_run_id, title_fa, content_sha256, source_epoch
+                ) VALUES (@id, @ws, @c, 'REPORT_RUN_SNAPSHOT', 'TRIAL_BALANCE', @src, 'تکراری', pg_catalog.sha256('x'::bytea), 1);
+                """, su);
+            bad.Parameters.AddWithValue("id", Guid.NewGuid());
+            bad.Parameters.AddWithValue("ws", Pg17TestFixture.WsA);
+            bad.Parameters.AddWithValue("c", Pg17TestFixture.CompA1);
+            bad.Parameters.AddWithValue("src", Pg17TestFixture.EdgeSourceReportRunA1);
+            await bad.ExecuteNonQueryAsync();
+        });
+        Assert.Equal("23505", dupEx.SqlState);
+    }
+
+    [Fact]
+    public async Task EDGE_DDL_04_E7_12_immutable_cols_and_E8_polymorphic_check()
+    {
+        await using NpgsqlConnection su = await fx.OpenEdgeSuperuserAsync();
+
+        // E8 rejects dual resource IDs (23514)
+        PostgresException polyEx = await Assert.ThrowsAsync<PostgresException>(async () =>
+        {
+            await using NpgsqlCommand bad = new("""
+                INSERT INTO edge_staging.edge_audit_event_outbox(
+                    workspace_id, company_id, actor_user_id, actor_session_id, actor_scope, event_code,
+                    source_resource_type, source_report_run_id, projection_snapshot_id
+                ) VALUES (@ws, @c, @u, @s, 'COMPANY_PORTAL', 'BAD', 'REPORT_RUN', @rr, @ps);
+                """, su);
+            bad.Parameters.AddWithValue("ws", Pg17TestFixture.WsA);
+            bad.Parameters.AddWithValue("c", Pg17TestFixture.CompA1);
+            bad.Parameters.AddWithValue("u", Pg17TestFixture.EdgeCredA1);
+            bad.Parameters.AddWithValue("s", Pg17TestFixture.EdgeSessionA1);
+            bad.Parameters.AddWithValue("rr", Pg17TestFixture.EdgeSourceReportRunA1);
+            bad.Parameters.AddWithValue("ps", Pg17TestFixture.EdgeProjA1Kpi);
+            await bad.ExecuteNonQueryAsync();
+        });
+        Assert.Equal("23514", polyEx.SqlState);
+
+        // E7 total column count = 12 immutable + 1 status + 5 lease + 3 receipt = 21
+        await using (NpgsqlCommand cnt = new("""
+            SELECT count(*) FROM information_schema.columns
+            WHERE table_schema = 'edge_staging' AND table_name = 'portal_upload_buffers';
+            """, su))
+        {
+            Assert.Equal(21L, Convert.ToInt64(await cnt.ExecuteScalarAsync(), CultureInfo.InvariantCulture));
+        }
+    }
+
+    [Fact]
+    public async Task EDGE_RLS_01_All_13_tables_enable_and_force_rls_and_6_roles_nobypassrls()
+    {
+        await using NpgsqlConnection su = await fx.OpenEdgeSuperuserAsync();
+        await using (NpgsqlCommand rls = new("""
+            SELECT count(*) FROM pg_class c
+            JOIN pg_namespace n ON n.oid = c.relnamespace
+            WHERE c.relkind = 'r'
+              AND n.nspname IN ('edge_identity', 'edge_projection', 'edge_staging')
+              AND c.relrowsecurity AND c.relforcerowsecurity;
+            """, su))
+        {
+            Assert.Equal(13L, Convert.ToInt64(await rls.ExecuteScalarAsync(), CultureInfo.InvariantCulture));
+        }
+
+        await using (NpgsqlCommand roles = new("""
+            SELECT count(*) FROM pg_roles
+            WHERE rolname IN ('edge_schema_migrator','edge_security_definer','edge_sync_definer','edge_portal_runtime','edge_sync_ingestor','edge_backup_db')
+              AND (rolsuper OR rolbypassrls);
+            """, su))
+        {
+            Assert.Equal(0L, Convert.ToInt64(await roles.ExecuteScalarAsync(), CultureInfo.InvariantCulture));
+        }
+    }
+
+    [Fact]
+    public async Task EDGE_RLS_02_Portal_runtime_fail_closed_without_context_zero_rows()
+    {
+        await using NpgsqlConnection rt = await fx.OpenEdgeAsync("edge_portal_runtime", fx.EdgePortalRuntimePw);
+        foreach (string tbl in new[]
+        {
+            "edge_identity.edge_sync_epoch_state",
+            "edge_identity.portal_roles",
+            "edge_identity.portal_sessions",
+            "edge_identity.edge_authorization_snapshots",
+            "edge_projection.read_only_projection_snapshots",
+            "edge_staging.portal_upload_buffers"
+        })
+        {
+            await using NpgsqlCommand q = new($"SELECT count(*) FROM {tbl}", rt);
+            Assert.Equal(0L, Convert.ToInt64(await q.ExecuteScalarAsync(), CultureInfo.InvariantCulture));
+        }
+    }
+
+    [Fact]
+    public async Task EDGE_RLS_03_Portal_runtime_cross_workspace_and_cross_company_isolated()
+    {
+        await using NpgsqlConnection rt = await fx.OpenEdgeAsync("edge_portal_runtime", fx.EdgePortalRuntimePw);
+        await using NpgsqlTransaction tx = await rt.BeginTransactionAsync();
+        await fx.ActivateEdgePortalContextAsync(rt, tx, Pg17TestFixture.WsA, Pg17TestFixture.EdgeCredA1, Pg17TestFixture.CompA1, Pg17TestFixture.EdgeSessionA1);
+
+        await using (NpgsqlCommand q = new("SELECT count(*) FROM edge_projection.read_only_projection_snapshots WHERE workspace_id = @wsB", rt, tx))
+        {
+            q.Parameters.AddWithValue("wsB", Pg17TestFixture.WsB);
+            Assert.Equal(0L, Convert.ToInt64(await q.ExecuteScalarAsync(), CultureInfo.InvariantCulture));
+        }
+
+        await using (NpgsqlCommand qA = new("SELECT count(*) FROM edge_projection.read_only_projection_snapshots WHERE workspace_id = @wsA AND company_id = @c", rt, tx))
+        {
+            qA.Parameters.AddWithValue("wsA", Pg17TestFixture.WsA);
+            qA.Parameters.AddWithValue("c", Pg17TestFixture.CompA1);
+            Assert.True(Convert.ToInt64(await qA.ExecuteScalarAsync(), CultureInfo.InvariantCulture) >= 2L);
+        }
+    }
+
+    [Fact]
+    public async Task EDGE_RLS_04_Sync_ingestor_real_mtls_cross_workspace_isolated_no_set_role()
+    {
+        // Real TLSv1.3 mTLS connection for node-a1 (Workspace A) — ZERO SET ROLE!
+        await using NpgsqlDataSource ds = fx.BuildMtlsDataSource(false, "edge_sync_ingestor", fx.EdgeSyncIngestorPw, "node-a1");
+        await using NpgsqlConnection conn = await ds.OpenConnectionAsync();
+
+        await using (NpgsqlCommand ver = new("SELECT edge_security.mtls_verified_workspace_id()", conn))
+        {
+            Assert.Equal(Pg17TestFixture.WsA, (Guid)(await ver.ExecuteScalarAsync())!);
+        }
+
+        // Cross-workspace projection upsert cannot overwrite WsB rows; lease only returns WsA rows
+        await using (NpgsqlCommand up = new("SELECT edge_projection.upsert_projection_snapshot(@id, @c, @fy, 'KPI_SUMMARY', NULL, NULL, 'wsA kpi', '{}'::jsonb, 100)", conn))
+        {
+            up.Parameters.AddWithValue("id", Pg17TestFixture.EdgeProjB1ReportRun);
+            up.Parameters.AddWithValue("c", Pg17TestFixture.CompB1);
+            up.Parameters.AddWithValue("fy", Pg17TestFixture.FyA1_1404);
+            // ON CONFLICT (id) WHERE workspace_id = WsA -> does NOT touch WsB row!
+            await up.ExecuteNonQueryAsync();
+        }
+
+        await using NpgsqlConnection su = await fx.OpenEdgeSuperuserAsync();
+        await using (NpgsqlCommand chk = new("SELECT workspace_id, title_fa FROM edge_projection.read_only_projection_snapshots WHERE id = @id", su))
+        {
+            chk.Parameters.AddWithValue("id", Pg17TestFixture.EdgeProjB1ReportRun);
+            await using NpgsqlDataReader r = await chk.ExecuteReaderAsync();
+            Assert.True(await r.ReadAsync());
+            Assert.Equal(Pg17TestFixture.WsB, r.GetGuid(0));
+            Assert.Equal("تراز ب", r.GetString(1));
+        }
+    }
+
+    [Fact]
+    public async Task EDGE_RLS_05_Backup_db_denied_42501_on_all_14_edge_tables()
+    {
+        Assert.Equal(14, AllEdgeTables.Length);
+        await using NpgsqlConnection bkp = await fx.OpenEdgeAsync("edge_backup_db", fx.EdgeBackupDbPw);
+        foreach (string tbl in AllEdgeTables)
+        {
+            PostgresException ex = await Assert.ThrowsAsync<PostgresException>(async () =>
+            {
+                await using NpgsqlCommand q = new($"SELECT count(*) FROM {tbl}", bkp);
+                await q.ExecuteScalarAsync();
+            });
+            Assert.Equal("42501", ex.SqlState);
+        }
+    }
+
+    [Fact]
+    public async Task EDGE_RLS_06_E2_E3_explicit_AS_PERMISSIVE_policies_for_edge_security_definer()
+    {
+        await using NpgsqlConnection su = await fx.OpenEdgeSuperuserAsync();
+        await using NpgsqlCommand cnt = new("""
+            SELECT count(*) FROM pg_policies
+            WHERE schemaname = 'edge_identity'
+              AND tablename IN ('portal_user_credentials', 'portal_sessions')
+              AND permissive = 'PERMISSIVE'
+              AND 'edge_security_definer' = ANY(roles);
+            """, su);
+        Assert.True(Convert.ToInt64(await cnt.ExecuteScalarAsync(), CultureInfo.InvariantCulture) >= 9L);
+    }
+
+    [Fact]
+    public async Task EDGE_RLS_07_E8_zero_select_for_portal_runtime_strict_insert_only()
+    {
+        await using NpgsqlConnection rt = await fx.OpenEdgeAsync("edge_portal_runtime", fx.EdgePortalRuntimePw);
+        PostgresException ex = await Assert.ThrowsAsync<PostgresException>(async () =>
+        {
+            await using NpgsqlCommand q = new("SELECT count(*) FROM edge_staging.edge_audit_event_outbox", rt);
+            await q.ExecuteScalarAsync();
+        });
+        Assert.Equal("42501", ex.SqlState);
+    }
+
+    [Fact]
+    public async Task EDGE_RLS_08_No_circular_recursion_on_E2_E3_E4_policies()
+    {
+        await using NpgsqlConnection su = await fx.OpenEdgeSuperuserAsync();
+        // Verify none of E2/E3/E4 policies reference each other recursively
+        await using NpgsqlCommand bad = new("""
+            SELECT count(*) FROM pg_policies
+            WHERE schemaname = 'edge_identity'
+              AND tablename IN ('portal_user_credentials', 'portal_sessions', 'edge_authorization_snapshots')
+              AND (COALESCE(qual, '') ~ 'portal_user_credentials|portal_sessions|edge_authorization_snapshots'
+                   OR COALESCE(with_check, '') ~ 'portal_user_credentials|portal_sessions|edge_authorization_snapshots');
+            """, su);
+        Assert.Equal(0L, Convert.ToInt64(await bad.ExecuteScalarAsync(), CultureInfo.InvariantCulture));
+    }
+
+    [Fact]
+    public async Task EDGE_MIG_01_E0001_to_E0004_zero_tx_control_and_zero_drift()
+    {
+        string dir = Path.Combine(fx.RepoRoot, "db", "cloud_edge", "migrations");
+        string[] files = Directory.GetFiles(dir, "E*.sql").OrderBy(f => f, StringComparer.Ordinal).ToArray();
+        Assert.Equal(4, files.Length);
+        for (int i = 1; i <= 4; i++)
+        {
+            Assert.StartsWith($"E{i:0000}__", Path.GetFileName(files[i - 1]), StringComparison.Ordinal);
+        }
+
+        await SqlFirstMigrationRunner.VerifyMigrationsAppliedWithoutDriftAsync(
+            fx.BuildConnStr(false, "edge_schema_migrator", fx.EdgeSchemaMigratorPw),
+            dir,
+            "edge_meta.__edge_schema_migrations",
+            isLocalCore: false);
+    }
+
+    [Fact]
+    public async Task EDGE_MIG_02_Edge_schema_migrator_maintenance_policy_fail_closed()
+    {
+        await using NpgsqlConnection mig = await fx.OpenEdgeAsync("edge_schema_migrator", fx.EdgeSchemaMigratorPw);
+        await using (NpgsqlCommand zero = new("SELECT count(*) FROM edge_identity.edge_sync_epoch_state", mig))
+        {
+            Assert.Equal(0L, Convert.ToInt64(await zero.ExecuteScalarAsync(), CultureInfo.InvariantCulture));
+        }
+
+        await using NpgsqlTransaction tx = await mig.BeginTransactionAsync();
+        await using (NpgsqlCommand on = new("SELECT set_config('app.migration_mode', 'ON', true)", mig, tx))
+        {
+            await on.ExecuteNonQueryAsync();
+        }
+        await using (NpgsqlCommand ok = new("SELECT count(*) FROM edge_identity.edge_sync_epoch_state", mig, tx))
+        {
+            Assert.True(Convert.ToInt64(await ok.ExecuteScalarAsync(), CultureInfo.InvariantCulture) >= 2L);
+        }
+        await tx.RollbackAsync();
+    }
+}

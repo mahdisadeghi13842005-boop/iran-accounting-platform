@@ -30,6 +30,20 @@ public sealed class Pg17TestFixture : IAsyncLifetime
     public static readonly Guid RoleAccountant = Guid.Parse("20000000-0000-0000-0000-000000000001");
     public static readonly Guid RoleAuditor = Guid.Parse("20000000-0000-0000-0000-000000000002");
     public static readonly Guid EdgeRoleSystem = Guid.Parse("20000000-0000-0000-0000-000000000099");
+    public static readonly Guid EdgeRolePortalA = Guid.Parse("20000000-0000-0000-0000-000000000101");
+    public static readonly Guid EdgeRoleAuditA = Guid.Parse("20000000-0000-0000-0000-000000000102");
+    public static readonly Guid EdgeRolePortalB = Guid.Parse("20000000-0000-0000-0000-000000000201");
+    public static readonly Guid EdgeCredA1 = Guid.Parse("21000000-0000-0000-0000-000000000001");
+    public static readonly Guid EdgeCredB1 = Guid.Parse("21000000-0000-0000-0000-000000000002");
+    public static readonly Guid EdgeSessionA1 = Guid.Parse("22000000-0000-0000-0000-000000000001");
+    public static readonly Guid EdgeSnapA1 = Guid.Parse("23000000-0000-0000-0000-000000000001");
+    public static readonly Guid EdgeSourceGrantA1 = Guid.Parse("24000000-0000-0000-0000-000000000001");
+    public static readonly Guid EdgeProjA1ReportRun = Guid.Parse("25000000-0000-0000-0000-000000000001");
+    public static readonly Guid EdgeSourceReportRunA1 = Guid.Parse("25100000-0000-0000-0000-000000000001");
+    public static readonly Guid EdgeProjA1Kpi = Guid.Parse("25000000-0000-0000-0000-000000000002");
+    public static readonly Guid EdgeProjB1ReportRun = Guid.Parse("25000000-0000-0000-0000-000000000099");
+    public static readonly Guid EdgeUploadA1 = Guid.Parse("77000000-0000-0000-0000-000000000001");
+    public static readonly Guid EdgeOutboxA1 = Guid.Parse("88000000-0000-0000-0000-000000000001");
 
     public static readonly Guid CompA1 = Guid.Parse("30000000-0000-0000-0000-000000000001");
     public static readonly Guid CompA2 = Guid.Parse("30000000-0000-0000-0000-000000000002");
@@ -68,6 +82,8 @@ public sealed class Pg17TestFixture : IAsyncLifetime
     public static readonly byte[] IngressKeyVerifyOnly = SHA256.HashData("ah-ingress-seal-vo-secret-material-test-only"u8);
     public static readonly byte[] IngressKeyRevoked = SHA256.HashData("ah-ingress-seal-rv-secret-material-test-only"u8);
     public static readonly byte[] EdgeSealKeyV1 = SHA256.HashData("ah-edge-seal-v1-secret-material-test-only"u8);
+    public static readonly byte[] EdgePromoSealKeyV1 = SHA256.HashData("ah-edge-promo-seal-v1-secret-material-test-only"u8);
+    public static readonly byte[] EdgeAssertionKeyV2 = SHA256.HashData("ah-edge-gw-assertion-v2-secret-material-test-only"u8);
     public static readonly byte[] NodeA1Secret = SHA256.HashData("ah-node-a1-secret-material-test-only"u8);
     public static readonly byte[] NodeA2Secret = SHA256.HashData("ah-node-a2-secret-material-test-only"u8);
     public static readonly byte[] NodeA3Secret = SHA256.HashData("ah-node-a3-secret-material-test-only"u8);
@@ -505,10 +521,55 @@ public sealed class Pg17TestFixture : IAsyncLifetime
         await tx.CommitAsync();
     }
 
+    public async Task ActivateEdgePortalContextAsync(
+        NpgsqlConnection conn,
+        NpgsqlTransaction tx,
+        Guid workspaceId,
+        Guid userCredentialId,
+        Guid companyId,
+        Guid sessionId,
+        string actorScope = "COMPANY_PORTAL",
+        int ttlSeconds = 60,
+        DateTimeOffset? issuedAtOverride = null)
+    {
+        DateTimeOffset iat = issuedAtOverride ?? await GetServerClockAsync(conn, tx);
+        await using NpgsqlCommand cmd = new(
+            "SELECT edge_security.set_edge_portal_tx_context(@ws, @uid, @cid, @sid, @scope, 'edge-seal-v1', @iat, @ttl)", conn, tx);
+        cmd.Parameters.AddWithValue("ws", workspaceId);
+        cmd.Parameters.AddWithValue("uid", userCredentialId);
+        cmd.Parameters.AddWithValue("cid", companyId);
+        cmd.Parameters.AddWithValue("sid", sessionId);
+        cmd.Parameters.AddWithValue("scope", actorScope);
+        cmd.Parameters.AddWithValue("iat", iat);
+        cmd.Parameters.AddWithValue("ttl", ttlSeconds);
+        await cmd.ExecuteNonQueryAsync();
+    }
+
+    public static byte[] ComputeGatewayAssertionV2Mac(
+        Guid workspaceId,
+        string normalizedEmailUtf8,
+        string nonceId,
+        DateTimeOffset issuedAt,
+        DateTimeOffset expiresAt,
+        string keyId = "edge-gw-assert-v2")
+    {
+        byte[] emailSha = SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(normalizedEmailUtf8));
+        byte[] msg = CanonicalSignerV1.Build(
+            "EDGE_INGRESS_PROOF",
+            CanonicalSignerV1.FieldText("GATEWAY_WS_ASSERTION_V2"),
+            CanonicalSignerV1.FieldUuid(workspaceId),
+            CanonicalSignerV1.FieldBytes(emailSha),
+            CanonicalSignerV1.FieldText(nonceId),
+            CanonicalSignerV1.FieldTimestampUtc(issuedAt),
+            CanonicalSignerV1.FieldTimestampUtc(expiresAt),
+            CanonicalSignerV1.FieldText(keyId));
+        return CanonicalSignerV1.ComputeHmacSha256(msg, EdgeAssertionKeyV2);
+    }
+
     private async Task SeedCloudEdgeAsync()
     {
         await using NpgsqlConnection conn = await OpenEdgeSuperuserAsync();
-        await using NpgsqlCommand check = new("SELECT count(*) FROM edge_identity.portal_workspaces WHERE id = @id", conn);
+        await using NpgsqlCommand check = new("SELECT count(*) FROM edge_identity.edge_sync_epoch_state WHERE workspace_id = @id", conn);
         check.Parameters.AddWithValue("id", WsA);
         if (Convert.ToInt64(await check.ExecuteScalarAsync(), System.Globalization.CultureInfo.InvariantCulture) > 0)
         {
@@ -517,28 +578,46 @@ public sealed class Pg17TestFixture : IAsyncLifetime
 
         await using NpgsqlTransaction tx = await conn.BeginTransactionAsync();
         await ExecAsync(conn, tx, """
-            INSERT INTO edge_identity.portal_workspaces(id, name, status, active_primary_node_id, active_primary_epoch) VALUES
-            (@wsA, 'Edge WS A', 'ACTIVE', @nA1, 1),
-            (@wsB, 'Edge WS B', 'ACTIVE', @nB1, 1);
-            INSERT INTO edge_identity.portal_users(id, workspace_id, email, display_name, status) VALUES
-            (@uA1, @wsA, 'a1@example.ir', 'کاربر پورتال الف', 'ACTIVE'),
-            (@uB1, @wsB, 'b1@example.ir', 'کاربر پورتال ب', 'ACTIVE');
-            INSERT INTO edge_identity.portal_roles(id, workspace_id, code, display_name, is_system) VALUES
-            (@rSys, @wsA, 'SYSTEM_PORTAL_ADMIN', 'نقش سیستمی', true);
-            INSERT INTO edge_identity.portal_user_credentials(user_id, workspace_id, password_hash) VALUES
-            (@uA1, @wsA, 'argon2id$dummy-never-readable');
-            INSERT INTO edge_identity._internal_edge_seal_keys(key_id, key_secret, status) VALUES
-            ('edge-seal-v1', @ek, 'ACTIVE');
+            INSERT INTO edge_identity.edge_sync_epoch_state(workspace_id, active_primary_node_id, active_primary_epoch, workspace_status) VALUES
+            (@wsA, @nA1, 1, 'ACTIVE'),
+            (@wsB, @nB1, 1, 'ACTIVE');
+            INSERT INTO edge_identity.portal_roles(id, workspace_id, role_code, display_name_fa, actor_scope, allowed_permissions, role_version, is_system) VALUES
+            (@rSys, @wsA, 'SYSTEM_PORTAL_ADMIN', 'نقش سیستمی', 'COMPANY_PORTAL', ARRAY['projection.view','projection.export_pdf','projection.export_excel','document.download','upload.create','upload.view_own'], 1, true),
+            (@rPortalA, @wsA, 'PORTAL_USER', 'کاربر شرکت', 'COMPANY_PORTAL', ARRAY['projection.view','projection.export_pdf','upload.create','upload.view_own'], 1, false),
+            (@rAuditA, @wsA, 'EXTERNAL_AUDITOR', 'حسابرس مستقل', 'EXTERNAL_AUDIT', ARRAY['projection.view','audit.view_granted_fy'], 1, false),
+            (@rPortalB, @wsB, 'PORTAL_USER', 'کاربر ب', 'COMPANY_PORTAL', ARRAY['projection.view','upload.create'], 1, false);
+            INSERT INTO edge_identity.portal_user_credentials(id, workspace_id, local_user_id, email_normalized, password_hash, mfa_enabled, role_id, account_status, authz_version, display_name_fa) VALUES
+            (@credA1, @wsA, @uA1, 'a1@example.ir', 'argon2id$valid-hash-a1', false, @rPortalA, 'ACTIVE', 1, 'کاربر پورتال الف'),
+            (@credB1, @wsB, @uB1, 'b1@example.ir', 'argon2id$valid-hash-b1', false, @rPortalB, 'ACTIVE', 1, 'کاربر پورتال ب');
+            INSERT INTO edge_identity.portal_sessions(id, workspace_id, user_credential_id, company_id, role_id, actor_scope, issued_user_authz_version, token_sha256, status, expires_at) VALUES
+            (@sessA1, @wsA, @credA1, @cA1, @rPortalA, 'COMPANY_PORTAL', 1, @tokHash, 'ACTIVE', clock_timestamp() + interval '4 hours');
+            INSERT INTO edge_identity.edge_authorization_snapshots(id, workspace_id, user_credential_id, company_id, actor_scope, expected_role_id, expected_role_version, expected_user_authz_version, source_grant_id, allowed_fiscal_year_ids, effective_permissions, source_epoch, is_active) VALUES
+            (@snapA1, @wsA, @credA1, @cA1, 'COMPANY_PORTAL', @rPortalA, 1, 1, @grantA1, ARRAY[@fy1], ARRAY['projection.view','projection.export_pdf','upload.create','upload.view_own'], 1, true);
+            INSERT INTO edge_identity._internal_edge_seal_keys(key_id, key_domain, key_secret, status) VALUES
+            ('edge-seal-v1', 'EDGE_TX_SEAL', @ek, 'ACTIVE'),
+            ('edge-promo-seal-v1', 'EDGE_PROMOTION_SEAL', @epk, 'ACTIVE'),
+            ('edge-gw-assert-v2', 'GATEWAY_WS_ASSERTION_V2', @egw, 'ACTIVE');
             INSERT INTO edge_identity._internal_edge_promotion_pubkeys(key_id, workspace_id, spki_der, modulus_n_hex, exponent_e, status) VALUES
             ('promo-rsa3072-v1', @wsA, @spki, @modHex, 65537, 'ACTIVE');
-            INSERT INTO edge_staging.client_document_uploads(id, workspace_id, uploaded_by_user_id, document_name, content_sha256, sync_status) VALUES
-            ('77000000-0000-0000-0000-000000000001', @wsA, @uA1, 'invoice.pdf', @hash, 'PENDING_SYNC');
-            INSERT INTO edge_staging.outbound_portal_notifications(id, workspace_id, recipient_user_id, subject, delivery_status) VALUES
-            ('88000000-0000-0000-0000-000000000001', @wsA, @uA1, 'اعلامیه', 'PENDING');
+            INSERT INTO edge_projection.read_only_projection_snapshots(id, workspace_id, company_id, fiscal_year_id, projection_type, report_code, source_report_run_id, title_fa, payload_json, content_sha256, source_epoch) VALUES
+            (@projRr, @wsA, @cA1, @fy1, 'REPORT_RUN_SNAPSHOT', 'TRIAL_BALANCE', @srcRr, 'تراز آزمایشی الف', '{"total":100}'::jsonb, @hash, 1),
+            (@projKpi, @wsA, @cA1, @fy1, 'KPI_SUMMARY', NULL, NULL, 'شاخص کلیدی الف', '{"kpi":42}'::jsonb, @hash, 1),
+            (@projB, @wsB, @cB1, @fy1, 'REPORT_RUN_SNAPSHOT', 'TRIAL_BALANCE', '25100000-0000-0000-0000-000000000099', 'تراز ب', '{"total":999}'::jsonb, @hash, 1);
+            INSERT INTO edge_staging.portal_upload_buffers(id, workspace_id, company_id, uploaded_by_user_id, document_name, mime_type, byte_size, content_sha256, storage_object_key, upload_category, idempotency_key, sync_status) VALUES
+            (@upA1, @wsA, @cA1, @credA1, 'invoice.pdf', 'application/pdf', 2048, @hash, 'wsA/invoice.pdf', 'INVOICE', 'idem-seed-a1', 'PENDING_SYNC');
+            INSERT INTO edge_staging.edge_audit_event_outbox(id, workspace_id, company_id, actor_user_id, actor_session_id, actor_scope, event_code, source_resource_type, projection_snapshot_id) VALUES
+            (@obA1, @wsA, @cA1, @credA1, @sessA1, 'COMPANY_PORTAL', 'SEED_VIEW', 'PROJECTION_SNAPSHOT', @projKpi);
             """,
             ("wsA", WsA), ("wsB", WsB), ("nA1", NodeA1), ("nB1", NodeB1),
-            ("uA1", UserA1), ("uB1", UserB1), ("rSys", EdgeRoleSystem),
-            ("ek", EdgeSealKeyV1), ("spki", PromoSpkiDer), ("modHex", PromoModulusHex),
+            ("uA1", UserA1), ("uB1", UserB1), ("cA1", CompA1), ("cB1", CompB1), ("fy1", FyA1_1404),
+            ("rSys", EdgeRoleSystem), ("rPortalA", EdgeRolePortalA), ("rAuditA", EdgeRoleAuditA), ("rPortalB", EdgeRolePortalB),
+            ("credA1", EdgeCredA1), ("credB1", EdgeCredB1), ("sessA1", EdgeSessionA1),
+            ("snapA1", EdgeSnapA1), ("grantA1", EdgeSourceGrantA1),
+            ("tokHash", SHA256.HashData("edge-session-a1-token"u8)),
+            ("ek", EdgeSealKeyV1), ("epk", EdgePromoSealKeyV1), ("egw", EdgeAssertionKeyV2),
+            ("spki", PromoSpkiDer), ("modHex", PromoModulusHex),
+            ("projRr", EdgeProjA1ReportRun), ("srcRr", EdgeSourceReportRunA1), ("projKpi", EdgeProjA1Kpi), ("projB", EdgeProjB1ReportRun),
+            ("upA1", EdgeUploadA1), ("obA1", EdgeOutboxA1),
             ("hash", SHA256.HashData("invoice"u8)));
 
         await tx.CommitAsync();

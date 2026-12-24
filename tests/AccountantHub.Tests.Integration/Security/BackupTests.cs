@@ -38,7 +38,7 @@ public sealed class BackupTests(Pg17TestFixture fx)
 
         await using (NpgsqlConnection edge = await fx.OpenEdgeAsync("edge_backup_db", fx.EdgeBackupDbPw))
         {
-            foreach (string tbl in new[] { "edge_identity.portal_users", "edge_identity._internal_edge_seal_keys", "edge_projection.company_projections" })
+            foreach (string tbl in new[] { "edge_identity.portal_roles", "edge_identity._internal_edge_seal_keys", "edge_projection.read_only_projection_snapshots" })
             {
                 PostgresException ex = await Assert.ThrowsAsync<PostgresException>(async () =>
                 {

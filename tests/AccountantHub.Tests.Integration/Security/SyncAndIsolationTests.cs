@@ -57,16 +57,9 @@ public sealed class SyncAndIsolationTests(Pg17TestFixture fx)
         await using NpgsqlConnection rt = await fx.OpenEdgeAsync("edge_portal_runtime", fx.EdgePortalRuntimePw);
         await using (NpgsqlTransaction tx = await rt.BeginTransactionAsync())
         {
-            DateTimeOffset iat = await fx.GetServerClockAsync(rt, tx);
-            await using (NpgsqlCommand ctx = new("SELECT edge_security.set_edge_portal_tx_context(@ws, @uid, 'edge-seal-v1', @iat, 60)", rt, tx))
-            {
-                ctx.Parameters.AddWithValue("ws", Pg17TestFixture.WsA);
-                ctx.Parameters.AddWithValue("uid", Pg17TestFixture.UserA1);
-                ctx.Parameters.AddWithValue("iat", iat);
-                await ctx.ExecuteNonQueryAsync();
-            }
+            await fx.ActivateEdgePortalContextAsync(rt, tx, Pg17TestFixture.WsA, Pg17TestFixture.EdgeCredA1, Pg17TestFixture.CompA1, Pg17TestFixture.EdgeSessionA1);
 
-            // Cannot read portal_user_credentials (E4)
+            // Cannot read portal_user_credentials (E2)
             PostgresException credEx = await Assert.ThrowsAsync<PostgresException>(async () =>
             {
                 await using NpgsqlCommand q = new("SELECT count(*) FROM edge_identity.portal_user_credentials", rt, tx);
@@ -79,18 +72,12 @@ public sealed class SyncAndIsolationTests(Pg17TestFixture fx)
         // Premature E7 delete blocked
         await using (NpgsqlTransaction tx = await rt.BeginTransactionAsync())
         {
-            DateTimeOffset iat = await fx.GetServerClockAsync(rt, tx);
-            await using (NpgsqlCommand ctx = new("SELECT edge_security.set_edge_portal_tx_context(@ws, @uid, 'edge-seal-v1', @iat, 60)", rt, tx))
-            {
-                ctx.Parameters.AddWithValue("ws", Pg17TestFixture.WsA);
-                ctx.Parameters.AddWithValue("uid", Pg17TestFixture.UserA1);
-                ctx.Parameters.AddWithValue("iat", iat);
-                await ctx.ExecuteNonQueryAsync();
-            }
+            await fx.ActivateEdgePortalContextAsync(rt, tx, Pg17TestFixture.WsA, Pg17TestFixture.EdgeCredA1, Pg17TestFixture.CompA1, Pg17TestFixture.EdgeSessionA1);
 
             PostgresException e7Ex = await Assert.ThrowsAsync<PostgresException>(async () =>
             {
-                await using NpgsqlCommand del = new("DELETE FROM edge_staging.client_document_uploads WHERE id = '77000000-0000-0000-0000-000000000001'", rt, tx);
+                await using NpgsqlCommand del = new("DELETE FROM edge_staging.portal_upload_buffers WHERE id = @id", rt, tx);
+                del.Parameters.AddWithValue("id", Pg17TestFixture.EdgeUploadA1);
                 await del.ExecuteNonQueryAsync();
             });
             Assert.Equal("42501", e7Ex.SqlState);
@@ -98,25 +85,18 @@ public sealed class SyncAndIsolationTests(Pg17TestFixture fx)
             await tx.RollbackAsync();
         }
 
-        // Premature E8 delete blocked
+        // Premature E8 delete blocked (42501 — no DELETE grant on E8 for edge_portal_runtime)
         await using (NpgsqlTransaction tx = await rt.BeginTransactionAsync())
         {
-            DateTimeOffset iat = await fx.GetServerClockAsync(rt, tx);
-            await using (NpgsqlCommand ctx = new("SELECT edge_security.set_edge_portal_tx_context(@ws, @uid, 'edge-seal-v1', @iat, 60)", rt, tx))
-            {
-                ctx.Parameters.AddWithValue("ws", Pg17TestFixture.WsA);
-                ctx.Parameters.AddWithValue("uid", Pg17TestFixture.UserA1);
-                ctx.Parameters.AddWithValue("iat", iat);
-                await ctx.ExecuteNonQueryAsync();
-            }
+            await fx.ActivateEdgePortalContextAsync(rt, tx, Pg17TestFixture.WsA, Pg17TestFixture.EdgeCredA1, Pg17TestFixture.CompA1, Pg17TestFixture.EdgeSessionA1);
 
             PostgresException e8Ex = await Assert.ThrowsAsync<PostgresException>(async () =>
             {
-                await using NpgsqlCommand del = new("DELETE FROM edge_staging.outbound_portal_notifications WHERE id = '88000000-0000-0000-0000-000000000001'", rt, tx);
+                await using NpgsqlCommand del = new("DELETE FROM edge_staging.edge_audit_event_outbox WHERE id = @id", rt, tx);
+                del.Parameters.AddWithValue("id", Pg17TestFixture.EdgeOutboxA1);
                 await del.ExecuteNonQueryAsync();
             });
             Assert.Equal("42501", e8Ex.SqlState);
-            Assert.Contains("AH_E8_DELETE_BLOCKED", e8Ex.MessageText, StringComparison.Ordinal);
             await tx.RollbackAsync();
         }
     }
