@@ -250,14 +250,57 @@ jobs:
           (cd "$MTLS_DIR/inter" && openssl ca -batch -config openssl.cnf -extensions v3_server \
             -in "$MTLS_DIR/server.csr" -out "$MTLS_DIR/server.crt")
 
-          # Helper to issue valid client cert with exact CN
+          # Helper to generate a DER PKCS#10 CSR with exact CN (supports >64 char ah-sync-node:<uuid>:<uuid>)
+          cat > "$MTLS_DIR/make_csr.py" << 'PY'
+          import base64, subprocess, sys
+
+          key_path, cn, out_csr = sys.argv[1], sys.argv[2], sys.argv[3]
+
+          def der_len(n: int) -> bytes:
+              if n < 0x80:
+                  return bytes([n])
+              b = n.to_bytes((n.bit_length() + 7) // 8, "big")
+              return bytes([0x80 | len(b)]) + b
+
+          def der_tlv(tag: int, body: bytes) -> bytes:
+              return bytes([tag]) + der_len(len(body)) + body
+
+          def der_seq(*items: bytes) -> bytes:
+              return der_tlv(0x30, b"".join(items))
+
+          def der_set(*items: bytes) -> bytes:
+              return der_tlv(0x31, b"".join(items))
+
+          # Extract SubjectPublicKeyInfo DER from key
+          spki = subprocess.check_output(["openssl", "rsa", "-in", key_path, "-pubout", "-outform", "DER"])
+          # OID 2.5.4.3 (commonName) = 55 04 03
+          oid_cn = der_tlv(0x06, bytes([0x55, 0x04, 0x03]))
+          val_cn = der_tlv(0x0C, cn.encode("utf-8"))
+          subject = der_seq(der_set(der_seq(oid_cn, val_cn)))
+          version = der_tlv(0x02, b"\x00")
+          attrs = der_tlv(0xA0, b"")
+          cert_req_info = der_seq(version, subject, spki, attrs)
+
+          # Sign CertificationRequestInfo with sha256WithRSAEncryption (OID 1.2.840.113549.1.1.11)
+          sig = subprocess.check_output(["openssl", "dgst", "-sha256", "-sign", key_path], input=cert_req_info)
+          sig_alg = der_seq(der_tlv(0x06, bytes.fromhex("2a864886f70d01010b")), der_tlv(0x05, b""))
+          sig_bits = der_tlv(0x03, b"\x00" + sig)
+          csr_der = der_seq(cert_req_info, sig_alg, sig_bits)
+
+          b64 = base64.encodebytes(csr_der).decode("ascii")
+          with open(out_csr, "w", encoding="ascii") as f:
+              f.write("-----BEGIN CERTIFICATE REQUEST-----\n" + b64 + "-----END CERTIFICATE REQUEST-----\n")
+          PY
+
+          # Helper to issue valid client cert with exact CN=ah-sync-node:<uuid>:<uuid>
           issue_client() {
             local name="$1"
             local cn="$2"
             openssl genrsa -out "$MTLS_DIR/${name}.key" 2048
-            openssl req -new -key "$MTLS_DIR/${name}.key" -subj "/CN=${cn}" -out "$MTLS_DIR/${name}.csr"
+            python3 "$MTLS_DIR/make_csr.py" "$MTLS_DIR/${name}.key" "$cn" "$MTLS_DIR/${name}.csr"
             (cd "$MTLS_DIR/inter" && openssl ca -batch -config openssl.cnf -extensions v3_client \
               -in "$MTLS_DIR/${name}.csr" -out "$MTLS_DIR/${name}.crt")
+            echo "Issued $name: $(openssl x509 -in "$MTLS_DIR/${name}.crt" -noout -subject)"
           }
 
           issue_client "node-a1" "ah-sync-node:11111111-1111-1111-1111-111111111111:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
@@ -268,17 +311,20 @@ jobs:
 
           # Expired client cert
           openssl genrsa -out "$MTLS_DIR/client-expired.key" 2048
-          openssl req -new -key "$MTLS_DIR/client-expired.key" \
-            -subj "/CN=ah-sync-node:11111111-1111-1111-1111-111111111111:ffffffff-ffff-ffff-ffff-ffffffffffff" \
-            -out "$MTLS_DIR/client-expired.csr"
+          python3 "$MTLS_DIR/make_csr.py" "$MTLS_DIR/client-expired.key" \
+            "ah-sync-node:11111111-1111-1111-1111-111111111111:ffffffff-ffff-ffff-ffff-ffffffffffff" \
+            "$MTLS_DIR/client-expired.csr"
           (cd "$MTLS_DIR/inter" && openssl ca -batch -config openssl.cnf -extensions v3_client \
             -startdate 20200101000000Z -enddate 20200102000000Z \
             -in "$MTLS_DIR/client-expired.csr" -out "$MTLS_DIR/client-expired.crt")
 
           # Untrusted self-signed client cert
           openssl genrsa -out "$MTLS_DIR/client-self-signed.key" 2048
-          openssl req -x509 -new -nodes -key "$MTLS_DIR/client-self-signed.key" -sha256 -days 30 \
-            -subj "/CN=ah-sync-node:11111111-1111-1111-1111-111111111111:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa" \
+          python3 "$MTLS_DIR/make_csr.py" "$MTLS_DIR/client-self-signed.key" \
+            "ah-sync-node:11111111-1111-1111-1111-111111111111:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa" \
+            "$MTLS_DIR/client-self-signed.csr"
+          openssl x509 -req -in "$MTLS_DIR/client-self-signed.csr" \
+            -signkey "$MTLS_DIR/client-self-signed.key" -sha256 -days 30 \
             -out "$MTLS_DIR/client-self-signed.crt"
 
           # Initial empty CRL + updated CRL revoking node-revokable
