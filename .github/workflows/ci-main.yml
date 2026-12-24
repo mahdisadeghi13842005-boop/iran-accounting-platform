@@ -178,11 +178,13 @@ jobs:
           database          = $dir/index.txt
           new_certs_dir     = $dir/newcerts
           serial            = $dir/serial
+          crlnumber         = $dir/crlnumber
           certificate       = $dir/root-ca.crt
           private_key       = $dir/root-ca.key
           default_md        = sha256
           policy            = policy_anything
           default_days      = 365
+          default_crl_days  = 30
           [ policy_anything ]
           commonName        = supplied
           [ v3_inter_ca ]
@@ -190,10 +192,13 @@ jobs:
           authorityKeyIdentifier = keyid:always,issuer
           basicConstraints = critical, CA:true, pathlen:0
           keyUsage = critical, digitalSignature, cRLSign, keyCertSign
+          [ crl_ext ]
+          authorityKeyIdentifier = keyid:always
           EOF
           mkdir -p "$MTLS_DIR/root/newcerts"
           touch "$MTLS_DIR/root/index.txt"
           echo "1000" > "$MTLS_DIR/root/serial"
+          echo "01" > "$MTLS_DIR/root/crlnumber"
 
           openssl genrsa -out "$MTLS_DIR/root/root-ca.key" 4096
           openssl req -x509 -new -nodes -key "$MTLS_DIR/root/root-ca.key" -sha256 -days 3650 \
@@ -331,15 +336,20 @@ jobs:
             -signkey "$MTLS_DIR/client-self-signed.key" -sha256 -days 30 \
             -out "$MTLS_DIR/client-self-signed.crt"
 
-          # Initial empty CRL + updated CRL revoking node-revokable
-          (cd "$MTLS_DIR/inter" && openssl ca -batch -config openssl.cnf -gencrl -crlexts crl_ext -out "$MTLS_DIR/crl/ah-sync-revoked.crl")
+          # Root CA CRL + Intermediate Sync CA CRL (PG17 uses X509_V_FLAG_CRL_CHECK_ALL across all depths!)
+          (cd "$MTLS_DIR/root" && openssl ca -batch -config openssl.cnf -gencrl -crlexts crl_ext -out "$MTLS_DIR/root/root-ca.crl")
+          (cd "$MTLS_DIR/inter" && openssl ca -batch -config openssl.cnf -gencrl -crlexts crl_ext -out "$MTLS_DIR/inter/inter-ca-initial.crl")
+          cat "$MTLS_DIR/inter/inter-ca-initial.crl" "$MTLS_DIR/root/root-ca.crl" > "$MTLS_DIR/crl/ah-sync-revoked.crl"
+
           (cd "$MTLS_DIR/inter" && openssl ca -batch -config openssl.cnf -revoke "$MTLS_DIR/node-revokable.crt")
-          (cd "$MTLS_DIR/inter" && openssl ca -batch -config openssl.cnf -gencrl -crlexts crl_ext -out "$MTLS_DIR/ah-sync-revoked-updated.crl")
+          (cd "$MTLS_DIR/inter" && openssl ca -batch -config openssl.cnf -gencrl -crlexts crl_ext -out "$MTLS_DIR/inter/inter-ca-updated.crl")
+          cat "$MTLS_DIR/inter/inter-ca-updated.crl" "$MTLS_DIR/root/root-ca.crl" > "$MTLS_DIR/ah-sync-revoked-updated.crl"
+
           chmod 644 "$MTLS_DIR/crl/ah-sync-revoked.crl" "$MTLS_DIR/ah-sync-revoked-updated.crl"
-          echo "=== OpenSSL Chain + CRL Self-Check ==="
-          openssl verify -CAfile "$MTLS_DIR/ca-chain.crt" -crl_check -CRLfile "$MTLS_DIR/crl/ah-sync-revoked.crl" "$MTLS_DIR/node-a1.crt"
-          openssl verify -CAfile "$MTLS_DIR/ca-chain.crt" -crl_check -CRLfile "$MTLS_DIR/crl/ah-sync-revoked.crl" "$MTLS_DIR/node-revokable.crt"
-          if openssl verify -CAfile "$MTLS_DIR/ca-chain.crt" -crl_check -CRLfile "$MTLS_DIR/ah-sync-revoked-updated.crl" "$MTLS_DIR/node-revokable.crt"; then
+          echo "=== OpenSSL Chain + CRL_CHECK_ALL Self-Check ==="
+          openssl verify -CAfile "$MTLS_DIR/ca-chain.crt" -crl_check_all -CRLfile "$MTLS_DIR/crl/ah-sync-revoked.crl" "$MTLS_DIR/node-a1.crt"
+          openssl verify -CAfile "$MTLS_DIR/ca-chain.crt" -crl_check_all -CRLfile "$MTLS_DIR/crl/ah-sync-revoked.crl" "$MTLS_DIR/node-revokable.crt"
+          if openssl verify -CAfile "$MTLS_DIR/ca-chain.crt" -crl_check_all -CRLfile "$MTLS_DIR/ah-sync-revoked-updated.crl" "$MTLS_DIR/node-revokable.crt"; then
             echo "ERROR: revoked cert passed updated CRL check!"
             exit 1
           else
