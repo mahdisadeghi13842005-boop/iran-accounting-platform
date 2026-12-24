@@ -385,8 +385,8 @@ jobs:
           ident_file = '/etc/postgresql/pg_ident.conf'
           EOF
             cat > "$MTLS_DIR/$cfg/pg_ident.conf" << 'EOF'
-          sync_node_map  /^ah-sync-node:[0-9a-f-]+:[0-9a-f-]+$/  sync_agent_db
-          edge_sync_map  /^ah-sync-node:[0-9a-f-]+:[0-9a-f-]+$/  edge_sync_ingestor
+          sync_node_map  /^ah-sync-node:[0-9a-f-]+:[0-9a-f-]+$  sync_agent_db
+          edge_sync_map  /^ah-sync-node:[0-9a-f-]+:[0-9a-f-]+$  edge_sync_ingestor
           EOF
             chmod 644 "$MTLS_DIR/$cfg/postgresql.conf" "$MTLS_DIR/$cfg/pg_ident.conf"
           done
