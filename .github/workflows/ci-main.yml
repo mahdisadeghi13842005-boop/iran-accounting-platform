@@ -239,16 +239,19 @@ jobs:
           openssl req -new -key "$MTLS_DIR/inter/inter-ca.key" \
             -subj "/CN=AccountantHub Intermediate Sync CA" -out "$MTLS_DIR/inter/inter-ca.csr"
           (cd "$MTLS_DIR/root" && openssl ca -batch -config openssl.cnf -extensions v3_inter_ca \
-            -in "$MTLS_DIR/inter/inter-ca.csr" -out "$MTLS_DIR/inter/inter-ca.crt")
+            -in "$MTLS_DIR/inter/inter-ca.csr" -out "$MTLS_DIR/inter/inter-ca-raw.crt")
+          openssl x509 -in "$MTLS_DIR/inter/inter-ca-raw.crt" -out "$MTLS_DIR/inter/inter-ca.crt"
+          cp "$MTLS_DIR/inter/inter-ca.crt" "$MTLS_DIR/inter-ca.crt"
 
-          # Combined CA chain for PostgreSQL & clients
+          # Combined pure-PEM CA chain for PostgreSQL & clients
           cat "$MTLS_DIR/inter/inter-ca.crt" "$MTLS_DIR/root/root-ca.crt" > "$MTLS_DIR/ca-chain.crt"
 
           # Server cert (localhost / 127.0.0.1)
           openssl genrsa -out "$MTLS_DIR/server.key" 2048
           openssl req -new -key "$MTLS_DIR/server.key" -subj "/CN=localhost" -out "$MTLS_DIR/server.csr"
           (cd "$MTLS_DIR/inter" && openssl ca -batch -config openssl.cnf -extensions v3_server \
-            -in "$MTLS_DIR/server.csr" -out "$MTLS_DIR/server.crt")
+            -in "$MTLS_DIR/server.csr" -out "$MTLS_DIR/server-raw.crt")
+          openssl x509 -in "$MTLS_DIR/server-raw.crt" -out "$MTLS_DIR/server.crt"
 
           # Helper to generate a DER PKCS#10 CSR with exact CN (supports >64 char ah-sync-node:<uuid>:<uuid>)
           cat > "$MTLS_DIR/make_csr.py" << 'PY'
@@ -299,7 +302,8 @@ jobs:
             openssl genrsa -out "$MTLS_DIR/${name}.key" 2048
             python3 "$MTLS_DIR/make_csr.py" "$MTLS_DIR/${name}.key" "$cn" "$MTLS_DIR/${name}.csr"
             (cd "$MTLS_DIR/inter" && openssl ca -batch -config openssl.cnf -extensions v3_client \
-              -in "$MTLS_DIR/${name}.csr" -out "$MTLS_DIR/${name}.crt")
+              -in "$MTLS_DIR/${name}.csr" -out "$MTLS_DIR/${name}-raw.crt")
+            openssl x509 -in "$MTLS_DIR/${name}-raw.crt" -out "$MTLS_DIR/${name}.crt"
             echo "Issued $name: $(openssl x509 -in "$MTLS_DIR/${name}.crt" -noout -subject)"
           }
 
@@ -332,6 +336,15 @@ jobs:
           (cd "$MTLS_DIR/inter" && openssl ca -batch -config openssl.cnf -revoke "$MTLS_DIR/node-revokable.crt")
           (cd "$MTLS_DIR/inter" && openssl ca -batch -config openssl.cnf -gencrl -crlexts crl_ext -out "$MTLS_DIR/ah-sync-revoked-updated.crl")
           chmod 644 "$MTLS_DIR/crl/ah-sync-revoked.crl" "$MTLS_DIR/ah-sync-revoked-updated.crl"
+          echo "=== OpenSSL Chain + CRL Self-Check ==="
+          openssl verify -CAfile "$MTLS_DIR/ca-chain.crt" -crl_check -CRLfile "$MTLS_DIR/crl/ah-sync-revoked.crl" "$MTLS_DIR/node-a1.crt"
+          openssl verify -CAfile "$MTLS_DIR/ca-chain.crt" -crl_check -CRLfile "$MTLS_DIR/crl/ah-sync-revoked.crl" "$MTLS_DIR/node-revokable.crt"
+          if openssl verify -CAfile "$MTLS_DIR/ca-chain.crt" -crl_check -CRLfile "$MTLS_DIR/ah-sync-revoked-updated.crl" "$MTLS_DIR/node-revokable.crt"; then
+            echo "ERROR: revoked cert passed updated CRL check!"
+            exit 1
+          else
+            echo "Expected failure verified: node-revokable rejected by updated CRL."
+          fi
 
           # Prepare server TLS dirs with UID 999 (postgres container user) permissions
           chmod 755 "$MTLS_DIR" "$MTLS_DIR/crl" "$MTLS_DIR/pg-local-tls" "$MTLS_DIR/pg-edge-tls" "$MTLS_DIR/pg-local-cfg" "$MTLS_DIR/pg-edge-cfg"
@@ -557,3 +570,12 @@ jobs:
         with:
           name: wp4-3-postgres17-security-results
           path: "**/TestResults/postgres17-security-gate.trx"
+
+      - name: Dump PG17 container logs on failure
+        if: failure()
+        shell: bash
+        run: |
+          for ctr in ah-local-core-pg17 ah-cloud-edge-pg17; do
+            echo "=== $ctr logs ==="
+            docker logs --tail 50 "$ctr" 2>&1 || true
+          done

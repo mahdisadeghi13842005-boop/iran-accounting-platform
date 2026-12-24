@@ -1,3 +1,4 @@
+using System.Net.Security;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using Npgsql;
@@ -169,10 +170,22 @@ public sealed class Pg17TestFixture : IAsyncLifetime
 
         NpgsqlDataSourceBuilder dsb = new(sb.ConnectionString);
         X509Certificate2 clientCert = X509Certificate2.CreateFromPemFile(certPath, keyPath);
+        string interCaPath = Path.Combine(MtlsDir, "inter-ca.crt");
 
         dsb.UseSslClientAuthenticationOptionsCallback(options =>
         {
-            options.ClientCertificates = new X509Certificate2Collection(clientCert);
+            if (clientCertName != "client-self-signed" && File.Exists(interCaPath))
+            {
+                X509Certificate2 interCa = X509CertificateLoader.LoadCertificateFromFile(interCaPath);
+                options.ClientCertificateContext = SslStreamCertificateContext.Create(
+                    clientCert,
+                    new X509Certificate2Collection(interCa),
+                    offline: true);
+            }
+            else
+            {
+                options.ClientCertificates = new X509Certificate2Collection(clientCert);
+            }
         });
 
         return dsb.Build();
