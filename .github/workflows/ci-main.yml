@@ -232,7 +232,7 @@ jobs:
           EOF
           mkdir -p "$MTLS_DIR/inter/newcerts"
           touch "$MTLS_DIR/inter/index.txt"
-          echo "2000" > "$MTLS_DIR/inter/serial"
+          echo "10000000000000000001" > "$MTLS_DIR/inter/serial"
           echo "01" > "$MTLS_DIR/inter/crlnumber"
 
           openssl genrsa -out "$MTLS_DIR/inter/inter-ca.key" 4096

@@ -115,7 +115,7 @@ public sealed class Pg17TestFixture : IAsyncLifetime
 
     public string GetCertSerialHex(string certName)
     {
-        using X509Certificate2 cert = X509Certificate2.CreateFromPemFile(Path.Combine(MtlsDir, $"{certName}.crt"));
+        using X509Certificate2 cert = X509CertificateLoader.LoadCertificateFromFile(Path.Combine(MtlsDir, $"{certName}.crt"));
         return cert.SerialNumber.ToUpperInvariant();
     }
 
