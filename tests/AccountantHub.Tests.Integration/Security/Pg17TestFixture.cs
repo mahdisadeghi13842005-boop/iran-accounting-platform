@@ -1,4 +1,3 @@
-using System.Net.Security;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using Npgsql;
@@ -150,36 +149,30 @@ public sealed class Pg17TestFixture : IAsyncLifetime
 
     public NpgsqlDataSource BuildMtlsDataSource(bool isLocal, string username, string password, string clientCertName)
     {
-        string cs = BuildConnStr(isLocal, username, password, SslMode.VerifyFull, pooling: false);
-        NpgsqlDataSourceBuilder dsb = new(cs);
         string caChainPath = Path.Combine(MtlsDir, "ca-chain.crt");
         string certPath = Path.Combine(MtlsDir, $"{clientCertName}.crt");
         string keyPath = Path.Combine(MtlsDir, $"{clientCertName}.key");
 
-        X509Certificate2Collection caCollection = new();
-        caCollection.ImportFromPemFile(caChainPath);
+        NpgsqlConnectionStringBuilder sb = new()
+        {
+            Host = isLocal ? LocalHost : EdgeHost,
+            Port = isLocal ? LocalPort : EdgePort,
+            Database = isLocal ? LocalDbName : EdgeDbName,
+            Username = username,
+            Password = password,
+            SslMode = SslMode.VerifyFull,
+            RootCertificate = caChainPath,
+            Pooling = false,
+            CommandTimeout = 30,
+            IncludeErrorDetail = true
+        };
+
+        NpgsqlDataSourceBuilder dsb = new(sb.ConnectionString);
         X509Certificate2 clientCert = X509Certificate2.CreateFromPemFile(certPath, keyPath);
 
         dsb.UseSslClientAuthenticationOptionsCallback(options =>
         {
             options.ClientCertificates = new X509Certificate2Collection(clientCert);
-            options.RemoteCertificateValidationCallback = (_, serverCert, _, _) =>
-            {
-                if (serverCert is null)
-                {
-                    return false;
-                }
-
-                using X509Chain chain = new();
-                chain.ChainPolicy.TrustMode = X509ChainTrustMode.CustomRootTrust;
-                chain.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
-                foreach (X509Certificate2 c in caCollection)
-                {
-                    chain.ChainPolicy.CustomTrustStore.Add(c);
-                }
-
-                return chain.Build(new X509Certificate2(serverCert));
-            };
         });
 
         return dsb.Build();

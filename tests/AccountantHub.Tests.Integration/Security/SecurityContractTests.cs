@@ -731,7 +731,9 @@ public sealed class SecurityContractTests(Pg17TestFixture fx)
         {
             string domain = vec.GetProperty("domain").GetString()!;
             Guid ws = vec.GetProperty("workspace_id").GetGuid();
-            DateTimeOffset ts = DateTimeOffset.Parse(vec.GetProperty("timestamp_utc").GetString() ?? "2026-12-24T10:15:30.123456Z", System.Globalization.CultureInfo.InvariantCulture);
+            DateTimeOffset ts = vec.TryGetProperty("timestamp_utc", out JsonElement tsEl)
+                ? DateTimeOffset.Parse(tsEl.GetString()!, System.Globalization.CultureInfo.InvariantCulture)
+                : DateTimeOffset.Parse("2026-12-24T10:15:30.123456Z", System.Globalization.CultureInfo.InvariantCulture);
             string? note = vec.TryGetProperty("note_utf8", out JsonElement nEl) ? nEl.GetString() : null;
 
             byte[] dotnetBytes = CanonicalSignerV1.Build(domain,
@@ -837,13 +839,18 @@ public sealed class SecurityContractTests(Pg17TestFixture fx)
             await tx.RollbackAsync();
         }
 
-        // Real PG17 transaction_timeout abort (SQLSTATE 25P04)
+        // Real PG17 transaction_timeout abort (SQLSTATE 25P04) — set at session level before BEGIN so timer arms at TX start
         await using (NpgsqlConnection toConn = await fx.OpenLocalAsync("app_runtime", fx.AppRuntimePw))
-        await using (NpgsqlTransaction tx = await toConn.BeginTransactionAsync())
         {
-            await using (NpgsqlCommand setTo = new("SET LOCAL transaction_timeout = '150ms'", toConn, tx))
+            await using (NpgsqlCommand setTo = new("SET transaction_timeout = '150ms'", toConn))
             {
                 await setTo.ExecuteNonQueryAsync();
+            }
+
+            await using NpgsqlTransaction tx = await toConn.BeginTransactionAsync();
+            await using (NpgsqlCommand wake = new("SELECT 1", toConn, tx))
+            {
+                await wake.ExecuteScalarAsync();
             }
 
             await Task.Delay(350);

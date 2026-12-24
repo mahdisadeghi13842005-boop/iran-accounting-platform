@@ -300,7 +300,7 @@ DECLARE
     v_hprime bytea;
     i integer;
 BEGIN
-    IF p_modulus_n_hex IS NULL OR p_modulus_n_hex !~ '^[0-9A-Fa-f]{768}$' THEN
+    IF p_modulus_n_hex IS NULL OR pg_catalog.char_length(p_modulus_n_hex) <> 768 OR p_modulus_n_hex !~ '^[0-9A-Fa-f]+$' THEN
         RETURN false;
     END IF;
     IF p_signature IS NULL OR pg_catalog.octet_length(p_signature) <> 384 THEN
