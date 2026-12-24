@@ -195,19 +195,33 @@ public sealed class UnicodeParityTests(Pg17TestFixture fx, ITestOutputHelper out
                 byte[] pgBytes = Encoding.UTF8.GetBytes(pgNorm);
                 byte[] pgSha = SHA256.HashData(pgBytes);
 
-                string rawDotnet = CanonicalPortalEmailNormalizer.NormalizeRawDotnetBaseline(input);
-                byte[] rawBytes = Encoding.UTF8.GetBytes(rawDotnet);
-                if (!rawBytes.SequenceEqual(pgBytes))
+                try
                 {
-                    rawBaselineMismatches.Add($"RAW_DIFF | {label} | in={Convert.ToHexStringLower(Encoding.UTF8.GetBytes(input))} | rawDotnet={Convert.ToHexStringLower(rawBytes)} | pg={Convert.ToHexStringLower(pgBytes)}");
+                    string rawDotnet = CanonicalPortalEmailNormalizer.NormalizeRawDotnetBaseline(input);
+                    byte[] rawBytes = Encoding.UTF8.GetBytes(rawDotnet);
+                    if (!rawBytes.SequenceEqual(pgBytes))
+                    {
+                        rawBaselineMismatches.Add($"RAW_DIFF | {label} | in={Convert.ToHexStringLower(Encoding.UTF8.GetBytes(input))} | rawDotnet={Convert.ToHexStringLower(rawBytes)} | pg={Convert.ToHexStringLower(pgBytes)}");
+                    }
+                }
+                catch (ArgumentException ex)
+                {
+                    rawBaselineMismatches.Add($"RAW_THROW | {label} | in={Convert.ToHexStringLower(Encoding.UTF8.GetBytes(input))} | err={ex.Message} | pg={Convert.ToHexStringLower(pgBytes)}");
                 }
 
-                string canonDotnet = CanonicalPortalEmailNormalizer.Normalize(input);
-                byte[] canonBytes = Encoding.UTF8.GetBytes(canonDotnet);
-                byte[] canonSha = SHA256.HashData(canonBytes);
-                if (!canonBytes.SequenceEqual(pgBytes) || !canonSha.SequenceEqual(pgSha))
+                try
                 {
-                    canonicalMismatches.Add($"CANON_DIFF | {label} | in={Convert.ToHexStringLower(Encoding.UTF8.GetBytes(input))} | canonDotnet={Convert.ToHexStringLower(canonBytes)} | pg={Convert.ToHexStringLower(pgBytes)}");
+                    string canonDotnet = CanonicalPortalEmailNormalizer.Normalize(input);
+                    byte[] canonBytes = Encoding.UTF8.GetBytes(canonDotnet);
+                    byte[] canonSha = SHA256.HashData(canonBytes);
+                    if (!canonBytes.SequenceEqual(pgBytes) || !canonSha.SequenceEqual(pgSha))
+                    {
+                        canonicalMismatches.Add($"CANON_DIFF | {label} | in={Convert.ToHexStringLower(Encoding.UTF8.GetBytes(input))} | canonDotnet={Convert.ToHexStringLower(canonBytes)} | pg={Convert.ToHexStringLower(pgBytes)}");
+                    }
+                }
+                catch (ArgumentException ex)
+                {
+                    canonicalMismatches.Add($"CANON_THROW | {label} | in={Convert.ToHexStringLower(Encoding.UTF8.GetBytes(input))} | err={ex.Message} | pg={Convert.ToHexStringLower(pgBytes)}");
                 }
             }
         }

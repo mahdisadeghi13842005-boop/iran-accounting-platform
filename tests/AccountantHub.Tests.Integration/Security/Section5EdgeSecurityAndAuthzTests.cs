@@ -622,21 +622,40 @@ public sealed class Section5EdgeSecurityAndAuthzTests(Pg17TestFixture fx)
         Assert.Equal("42501", ex.SqlState);
         Assert.Contains("AH_E8_PORTAL_CONTEXT_REQUIRED", ex.MessageText, StringComparison.Ordinal);
 
-        // Audit pg_policies: ONLY p_e8_portal_runtime_insert allows INSERT on E8
-        await using NpgsqlCommand pol = new("""
+        // Audit pg_policies: ONLY p_e8_portal_runtime_insert has cmd='INSERT', and p_migration_maintenance is the sole cmd='ALL' policy (strictly edge_schema_migrator + app.migration_mode='ON')
+        await using (NpgsqlCommand polIns = new("""
             SELECT policyname FROM pg_policies
             WHERE schemaname = 'edge_staging'
               AND tablename = 'edge_audit_event_outbox'
-              AND cmd IN ('INSERT', 'ALL')
+              AND cmd = 'INSERT'
             ORDER BY policyname;
-            """, su);
-        List<string> policies = [];
-        await using NpgsqlDataReader r = await pol.ExecuteReaderAsync();
-        while (await r.ReadAsync())
+            """, su))
         {
-            policies.Add(r.GetString(0));
+            List<string> insPolicies = [];
+            await using NpgsqlDataReader r = await polIns.ExecuteReaderAsync();
+            while (await r.ReadAsync())
+            {
+                insPolicies.Add(r.GetString(0));
+            }
+            Assert.Equal(["p_e8_portal_runtime_insert"], insPolicies);
         }
-        Assert.Equal(["p_e8_portal_runtime_insert"], policies);
+
+        await using (NpgsqlCommand polAll = new("""
+            SELECT policyname, roles::text[], qual, with_check FROM pg_policies
+            WHERE schemaname = 'edge_staging'
+              AND tablename = 'edge_audit_event_outbox'
+              AND cmd = 'ALL'
+            ORDER BY policyname;
+            """, su))
+        {
+            await using NpgsqlDataReader r = await polAll.ExecuteReaderAsync();
+            Assert.True(await r.ReadAsync());
+            Assert.Equal("p_migration_maintenance", r.GetString(0));
+            Assert.Equal(["edge_schema_migrator"], r.GetFieldValue<string[]>(1));
+            Assert.Contains("app.migration_mode", r.GetString(2), StringComparison.Ordinal);
+            Assert.Contains("app.migration_mode", r.GetString(3), StringComparison.Ordinal);
+            Assert.False(await r.ReadAsync(), "No extra FOR ALL policies allowed on E8.");
+        }
     }
 
     [Fact]
