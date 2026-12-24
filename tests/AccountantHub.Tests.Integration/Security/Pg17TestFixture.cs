@@ -36,12 +36,34 @@ public sealed class Pg17TestFixture : IAsyncLifetime
     public static readonly Guid CompB1 = Guid.Parse("30000000-0000-0000-0000-000000000003");
     public static readonly Guid CompSuspended = Guid.Parse("30000000-0000-0000-0000-000000000004");
 
+    public static readonly Guid FyA1_1404 = Guid.Parse("31000000-0000-0000-0000-000000000001");
+    public static readonly Guid FyA1_1405 = Guid.Parse("31000000-0000-0000-0000-000000000002");
+    public static readonly Guid FpA1_1404_01 = Guid.Parse("32000000-0000-0000-0000-000000000001");
+    public static readonly Guid FpA1_1405_01 = Guid.Parse("32000000-0000-0000-0000-000000000002");
+
+    public static readonly Guid AccGroupA1 = Guid.Parse("33000000-0000-0000-0000-000000000001");
+    public static readonly Guid AccGroupA2 = Guid.Parse("33000000-0000-0000-0000-000000000002");
+    public static readonly Guid AccGroupB1 = Guid.Parse("33000000-0000-0000-0000-000000000003");
+
+    public static readonly Guid AccKolA1 = Guid.Parse("60000000-0000-0000-0000-000000000010");
+    public static readonly Guid AccMoeinA1Cash = Guid.Parse("60000000-0000-0000-0000-000000000001");
+    public static readonly Guid AccMoeinA1Rev = Guid.Parse("60000000-0000-0000-0000-000000000011");
+    public static readonly Guid AccKolA2 = Guid.Parse("60000000-0000-0000-0000-000000000020");
+    public static readonly Guid AccMoeinA2 = Guid.Parse("60000000-0000-0000-0000-000000000002");
+    public static readonly Guid AccKolB1 = Guid.Parse("60000000-0000-0000-0000-000000000030");
+    public static readonly Guid AccMoeinB1 = Guid.Parse("60000000-0000-0000-0000-000000000003");
+
+    public static readonly Guid DimPartyA1 = Guid.Parse("61000000-0000-0000-0000-000000000001");
+    public static readonly Guid ApprovalPolicyReopen = Guid.Parse("62000000-0000-0000-0000-000000000001");
+    public static readonly Guid ApprovalReqReopen = Guid.Parse("62000000-0000-0000-0000-000000000002");
+
     public static readonly Guid SessionA1 = Guid.Parse("40000000-0000-0000-0000-000000000001");
     public static readonly Guid SessionRevoked = Guid.Parse("40000000-0000-0000-0000-000000000002");
     public static readonly Guid SessionShortHeadroom = Guid.Parse("40000000-0000-0000-0000-000000000003");
     public static readonly Guid SessionAuditor = Guid.Parse("40000000-0000-0000-0000-000000000004");
 
     public static readonly byte[] SealKeyV1 = SHA256.HashData("ah-local-seal-v1-secret-material-test-only"u8);
+    public static readonly byte[] SourceLockKeyV1 = SHA256.HashData("ah-source-lock-v1-secret-material-test-only"u8);
     public static readonly byte[] IngressKeyV1 = SHA256.HashData("ah-ingress-seal-v1-secret-material-test-only"u8);
     public static readonly byte[] IngressKeyVerifyOnly = SHA256.HashData("ah-ingress-seal-vo-secret-material-test-only"u8);
     public static readonly byte[] IngressKeyRevoked = SHA256.HashData("ah-ingress-seal-rv-secret-material-test-only"u8);
@@ -112,6 +134,15 @@ public sealed class Pg17TestFixture : IAsyncLifetime
 
     public static byte[] JobKeyFor(string jobType) =>
         SHA256.HashData(System.Text.Encoding.UTF8.GetBytes($"ah-sysjob-key-{jobType}-test-only"));
+
+    public static string EncodeBase64UrlUuid(Guid id) =>
+        Convert.ToBase64String(id.ToByteArray(bigEndian: true))
+            .TrimEnd('=')
+            .Replace('+', '-')
+            .Replace('/', '_');
+
+    public static string BuildOptionACn(Guid workspaceId, Guid nodeId) =>
+        $"ah-sn:{EncodeBase64UrlUuid(workspaceId)}:{EncodeBase64UrlUuid(nodeId)}";
 
     public string GetCertSerialHex(string certName)
     {
@@ -319,6 +350,13 @@ public sealed class Pg17TestFixture : IAsyncLifetime
 
         await using NpgsqlTransaction tx = await conn.BeginTransactionAsync();
         await ExecAsync(conn, tx, """
+            INSERT INTO core.currencies(iso_code, title_fa, decimal_places, is_active) VALUES
+            ('IRR', 'ریال ایران', 0, true),
+            ('USD', 'دلار آمریکا', 2, true),
+            ('EUR', 'یورو', 2, true);
+            """);
+
+        await ExecAsync(conn, tx, """
             INSERT INTO core.workspaces(id, name, status, active_primary_node_id, active_primary_epoch) VALUES
             (@wsA, 'Workspace A', 'ACTIVE', @nA1, 1),
             (@wsB, 'Workspace B', 'ACTIVE', @nB1, 1),
@@ -342,6 +380,15 @@ public sealed class Pg17TestFixture : IAsyncLifetime
             ("uA1", UserA1), ("uAud", UserAuditor), ("uB1", UserB1), ("wsA", WsA), ("wsB", WsB));
 
         await ExecAsync(conn, tx, """
+            INSERT INTO core.workspace_memberships(id, workspace_id, user_id, role_id, is_active) VALUES
+            ('45000000-0000-0000-0000-000000000001', @wsA, @uA1, @rAcc, true),
+            ('45000000-0000-0000-0000-000000000002', @wsA, @uAud, @rAud, true),
+            ('45000000-0000-0000-0000-000000000003', @wsB, @uB1, @rAcc, true);
+            """,
+            ("wsA", WsA), ("wsB", WsB), ("uA1", UserA1), ("uAud", UserAuditor), ("uB1", UserB1),
+            ("rAcc", RoleAccountant), ("rAud", RoleAuditor));
+
+        await ExecAsync(conn, tx, """
             INSERT INTO core.user_sessions(id, workspace_id, user_id, status, expires_at) VALUES
             (@sA1, @wsA, @uA1, 'ACTIVE', clock_timestamp() + interval '1 hour'),
             (@sRev, @wsA, @uA1, 'REVOKED', clock_timestamp() + interval '1 hour'),
@@ -352,11 +399,11 @@ public sealed class Pg17TestFixture : IAsyncLifetime
             ("wsA", WsA), ("uA1", UserA1), ("uAud", UserAuditor));
 
         await ExecAsync(conn, tx, """
-            INSERT INTO core.companies(id, workspace_id, code, title, status) VALUES
-            (@cA1, @wsA, 'C-A1', 'شرکت الف ۱', 'ACTIVE'),
-            (@cA2, @wsA, 'C-A2', 'شرکت الف ۲', 'ACTIVE'),
-            (@cB1, @wsB, 'C-B1', 'شرکت ب ۱', 'ACTIVE'),
-            (@cSusp, @wsA, 'C-SUSP', 'شرکت معلق', 'SUSPENDED');
+            INSERT INTO core.companies(id, workspace_id, code, title, status, base_currency_code) VALUES
+            (@cA1, @wsA, 'C-A1', 'شرکت الف ۱', 'ACTIVE', 'IRR'),
+            (@cA2, @wsA, 'C-A2', 'شرکت الف ۲', 'ACTIVE', 'IRR'),
+            (@cB1, @wsB, 'C-B1', 'شرکت ب ۱', 'ACTIVE', 'IRR'),
+            (@cSusp, @wsA, 'C-SUSP', 'شرکت معلق', 'SUSPENDED', 'IRR');
             """,
             ("cA1", CompA1), ("cA2", CompA2), ("cB1", CompB1), ("cSusp", CompSuspended),
             ("wsA", WsA), ("wsB", WsB));
@@ -366,18 +413,47 @@ public sealed class Pg17TestFixture : IAsyncLifetime
             ('50000000-0000-0000-0000-000000000001', @wsA, @cA1, @uA1, @rAcc, true);
             INSERT INTO core.audit_access_grants(id, workspace_id, company_id, auditor_user_id, expires_at, is_revoked) VALUES
             ('50000000-0000-0000-0000-000000000002', @wsA, @cA1, @uAud, clock_timestamp() + interval '1 hour', false);
-            INSERT INTO core.accounts(id, workspace_id, company_id, code, title, balance_amount) VALUES
-            ('60000000-0000-0000-0000-000000000001', @wsA, @cA1, '1101', 'صندوق الف ۱', 1250000.0000),
-            ('60000000-0000-0000-0000-000000000002', @wsA, @cA2, '1101', 'صندوق الف ۲', 250000.0000),
-            ('60000000-0000-0000-0000-000000000003', @wsB, @cB1, '1101', 'صندوق ب ۱', 999999.0000);
+            INSERT INTO core.fiscal_years(id, workspace_id, company_id, code, title, start_date, end_date, status) VALUES
+            (@fy1, @wsA, @cA1, 'FY1404', 'سال مالی ۱۴۰۴', '2025-03-21', '2026-03-20', 'OPEN'),
+            (@fy2, @wsA, @cA1, 'FY1405', 'سال مالی ۱۴۰۵', '2026-03-21', '2027-03-20', 'OPEN');
+            INSERT INTO core.fiscal_periods(id, workspace_id, company_id, fiscal_year_id, period_no, title, start_date, end_date, is_closed) VALUES
+            (@fp1, @wsA, @cA1, @fy1, 1, 'دوره ۱ - ۱۴۰۴', '2025-03-21', '2026-03-20', false),
+            (@fp2, @wsA, @cA1, @fy2, 1, 'دوره ۱ - ۱۴۰۵', '2026-03-21', '2027-03-20', false);
+            INSERT INTO core.account_groups(id, workspace_id, company_id, code, title, group_nature, normal_balance) VALUES
+            (@agA1, @wsA, @cA1, '1', 'دارایی‌های جاری', 'ASSET', 'DEBIT'),
+            (@agA2, @wsA, @cA2, '1', 'دارایی‌های جاری', 'ASSET', 'DEBIT'),
+            (@agB1, @wsB, @cB1, '1', 'دارایی‌های جاری', 'ASSET', 'DEBIT');
+            INSERT INTO core.accounts(id, workspace_id, company_id, account_group_id, parent_account_id, code, title, level_no, is_postable, normal_balance, balance_amount) VALUES
+            (@kolA1, @wsA, @cA1, @agA1, NULL, '11', 'وجوه نقد (کل)', 2, false, 'DEBIT', 0.0000),
+            (@moeinA1, @wsA, @cA1, @agA1, @kolA1, '1101', 'صندوق الف ۱', 3, true, 'DEBIT', 1250000.0000),
+            (@revA1, @wsA, @cA1, @agA1, @kolA1, '1102', 'درآمد عملیاتی الف ۱', 3, true, 'CREDIT', 0.0000),
+            (@kolA2, @wsA, @cA2, @agA2, NULL, '11', 'وجوه نقد (کل)', 2, false, 'DEBIT', 0.0000),
+            (@moeinA2, @wsA, @cA2, @agA2, @kolA2, '1101', 'صندوق الف ۲', 3, true, 'DEBIT', 250000.0000),
+            (@kolB1, @wsB, @cB1, @agB1, NULL, '11', 'وجوه نقد (کل)', 2, false, 'DEBIT', 0.0000),
+            (@moeinB1, @wsB, @cB1, @agB1, @kolB1, '1101', 'صندوق ب ۱', 3, true, 'DEBIT', 999999.0000);
+            INSERT INTO core.analytical_dimensions(id, workspace_id, company_id, dimension_type, code, title) VALUES
+            (@dimP1, @wsA, @cA1, 'PARTY', 'P-001', 'مشتری نمونه الف');
+            INSERT INTO core.parties(id, workspace_id, company_id, party_kind, legal_name, is_customer) VALUES
+            (@dimP1, @wsA, @cA1, 'LEGAL', 'شرکت مشتری نمونه', true);
+            INSERT INTO core.approval_policies(id, workspace_id, company_id, policy_code, target_entity) VALUES
+            (@apReopen, @wsA, @cA1, 'REOPEN-CLOSING', 'CLOSING_REOPEN');
+            INSERT INTO core.approval_requests(id, workspace_id, company_id, policy_id, target_entity, target_entity_id, requested_by_user_id, approved_by_user_id, status) VALUES
+            (@arReopen, @wsA, @cA1, @apReopen, 'CLOSING_REOPEN', @fy1, @uA1, @uAud, 'APPROVED');
             """,
             ("wsA", WsA), ("wsB", WsB), ("cA1", CompA1), ("cA2", CompA2), ("cB1", CompB1),
-            ("uA1", UserA1), ("uAud", UserAuditor), ("rAcc", RoleAccountant));
+            ("uA1", UserA1), ("uAud", UserAuditor), ("rAcc", RoleAccountant),
+            ("fy1", FyA1_1404), ("fy2", FyA1_1405), ("fp1", FpA1_1404_01), ("fp2", FpA1_1405_01),
+            ("agA1", AccGroupA1), ("agA2", AccGroupA2), ("agB1", AccGroupB1),
+            ("kolA1", AccKolA1), ("moeinA1", AccMoeinA1Cash), ("revA1", AccMoeinA1Rev),
+            ("kolA2", AccKolA2), ("moeinA2", AccMoeinA2),
+            ("kolB1", AccKolB1), ("moeinB1", AccMoeinB1),
+            ("dimP1", DimPartyA1), ("apReopen", ApprovalPolicyReopen), ("arReopen", ApprovalReqReopen));
 
         await ExecAsync(conn, tx, """
-            INSERT INTO core._internal_security_seal_keys(key_id, key_secret, status) VALUES
-            ('seal-v1', @sk, 'ACTIVE');
-            """, ("sk", SealKeyV1));
+            INSERT INTO core._internal_tx_seal_keys(key_id, key_domain, key_secret, status) VALUES
+            ('seal-v1', 'APP_TX_SEAL', @sk, 'ACTIVE'),
+            ('source-lock-v1', 'TX_SEAL_SOURCE_LOCK', @slk, 'ACTIVE');
+            """, ("sk", SealKeyV1), ("slk", SourceLockKeyV1));
 
         foreach (string jt in JobTypes)
         {

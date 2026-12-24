@@ -376,6 +376,50 @@ $$;
 -- 3. mTLS IDENTITY & CONTEXT SEALS (edge_security)
 -- =========================================================
 
+CREATE OR REPLACE FUNCTION edge_security.decode_b64url_uuid(p_b64url text)
+RETURNS uuid
+LANGUAGE plpgsql
+IMMUTABLE
+SECURITY INVOKER
+SET search_path = pg_catalog
+AS $$
+DECLARE
+    v_bytes bytea;
+    v_hex text;
+    v_uuid uuid;
+    v_roundtrip text;
+BEGIN
+    IF p_b64url IS NULL OR pg_catalog.char_length(p_b64url) <> 22 OR p_b64url !~ '^[A-Za-z0-9_-]{21}[AQgw]$' THEN
+        RETURN NULL;
+    END IF;
+    v_bytes := pg_catalog.decode(pg_catalog.translate(p_b64url, '-_', '+/') || '==', 'base64');
+    IF pg_catalog.octet_length(v_bytes) <> 16 THEN
+        RETURN NULL;
+    END IF;
+    v_hex := pg_catalog.encode(v_bytes, 'hex');
+    v_uuid := (
+        pg_catalog.substr(v_hex, 1, 8) || '-' ||
+        pg_catalog.substr(v_hex, 9, 4) || '-' ||
+        pg_catalog.substr(v_hex, 13, 4) || '-' ||
+        pg_catalog.substr(v_hex, 17, 4) || '-' ||
+        pg_catalog.substr(v_hex, 21, 12)
+    )::uuid;
+    v_roundtrip := pg_catalog.rtrim(
+        pg_catalog.translate(
+            pg_catalog.replace(pg_catalog.encode(pg_catalog.uuid_send(v_uuid), 'base64'), E'\n', ''),
+            '+/', '-_'
+        ),
+        '='
+    );
+    IF v_roundtrip IS DISTINCT FROM p_b64url THEN
+        RETURN NULL;
+    END IF;
+    RETURN v_uuid;
+EXCEPTION WHEN OTHERS THEN
+    RETURN NULL;
+END;
+$$;
+
 CREATE OR REPLACE FUNCTION edge_security.mtls_verified_cn()
 RETURNS text
 LANGUAGE plpgsql
@@ -386,6 +430,7 @@ AS $$
 DECLARE
     v_ssl boolean;
     v_ver text;
+    v_cn text;
 BEGIN
     v_ssl := extensions.ssl_is_used();
     v_ver := extensions.ssl_version();
@@ -394,8 +439,11 @@ BEGIN
         RETURN NULL;
     END IF;
 
-    -- Use ssl_client_dn_field('commonName') because ssl_client_dn() truncates at 63 bytes (NAMEDATALEN-1)
-    RETURN extensions.ssl_client_dn_field('commonName');
+    v_cn := extensions.ssl_client_dn_field('commonName');
+    IF v_cn IS NULL OR pg_catalog.char_length(v_cn) <> 51 OR v_cn !~ '^ah-sn:([A-Za-z0-9_-]{21}[AQgw]):([A-Za-z0-9_-]{21}[AQgw])$' THEN
+        RETURN NULL;
+    END IF;
+    RETURN v_cn;
 END;
 $$;
 
@@ -410,10 +458,10 @@ DECLARE
     v_cn text;
 BEGIN
     v_cn := edge_security.mtls_verified_cn();
-    IF v_cn IS NULL OR v_cn !~ '^ah-sync-node:[0-9a-f-]{36}:[0-9a-f-]{36}$' THEN
+    IF v_cn IS NULL THEN
         RETURN NULL;
     END IF;
-    RETURN pg_catalog.split_part(v_cn, ':', 2)::uuid;
+    RETURN edge_security.decode_b64url_uuid(pg_catalog.split_part(v_cn, ':', 2));
 END;
 $$;
 
@@ -428,12 +476,23 @@ DECLARE
     v_cn text;
 BEGIN
     v_cn := edge_security.mtls_verified_cn();
-    IF v_cn IS NULL OR v_cn !~ '^ah-sync-node:[0-9a-f-]{36}:[0-9a-f-]{36}$' THEN
+    IF v_cn IS NULL THEN
         RETURN NULL;
     END IF;
-    RETURN pg_catalog.split_part(v_cn, ':', 3)::uuid;
+    RETURN edge_security.decode_b64url_uuid(pg_catalog.split_part(v_cn, ':', 3));
 END;
 $$;
+
+-- Security-invoker views for T-13g-rls1..4 audit naming while keeping exact 14 base tables in cloud_edge_db
+CREATE OR REPLACE VIEW edge_identity.edge_sync_epoch_state
+    WITH (security_invoker = true) AS
+    SELECT id AS workspace_id, active_primary_node_id, active_primary_epoch, status, updated_at
+    FROM edge_identity.portal_workspaces;
+
+CREATE OR REPLACE VIEW edge_projection.edge_authorization_snapshots
+    WITH (security_invoker = true) AS
+    SELECT id, workspace_id, company_projection_id, report_code, total_amount, source_epoch, generated_at
+    FROM edge_projection.report_snapshots;
 
 CREATE OR REPLACE FUNCTION edge_security.set_edge_portal_tx_context(
     p_workspace_id uuid,

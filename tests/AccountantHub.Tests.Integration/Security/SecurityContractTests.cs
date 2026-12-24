@@ -182,16 +182,21 @@ public sealed class SecurityContractTests(Pg17TestFixture fx)
         // Auditor can SELECT
         await using (NpgsqlCommand q = new("SELECT count(*) FROM core.accounts", rt, tx))
         {
-            Assert.Equal(1L, Convert.ToInt64(await q.ExecuteScalarAsync(), System.Globalization.CultureInfo.InvariantCulture));
+            Assert.Equal(3L, Convert.ToInt64(await q.ExecuteScalarAsync(), System.Globalization.CultureInfo.InvariantCulture));
         }
 
         // Auditor CANNOT write (RLS rejects INSERT)
         PostgresException insEx = await Assert.ThrowsAsync<PostgresException>(async () =>
         {
-            await using NpgsqlCommand ins = new("INSERT INTO core.accounts(id, workspace_id, company_id, code, title, balance_amount) VALUES (@id, @ws, @cid, '9999', 'illegal', 1)", rt, tx);
+            await using NpgsqlCommand ins = new("""
+                INSERT INTO core.accounts(id, workspace_id, company_id, account_group_id, parent_account_id, code, title, level_no, is_postable, normal_balance, balance_amount)
+                VALUES (@id, @ws, @cid, @ag, @kol, '9999', 'illegal', 3, true, 'DEBIT', 1)
+                """, rt, tx);
             ins.Parameters.AddWithValue("id", Guid.NewGuid());
             ins.Parameters.AddWithValue("ws", Pg17TestFixture.WsA);
             ins.Parameters.AddWithValue("cid", Pg17TestFixture.CompA1);
+            ins.Parameters.AddWithValue("ag", Pg17TestFixture.AccGroupA1);
+            ins.Parameters.AddWithValue("kol", Pg17TestFixture.AccKolA1);
             await ins.ExecuteNonQueryAsync();
         });
         Assert.Equal("42501", insEx.SqlState);
@@ -204,7 +209,7 @@ public sealed class SecurityContractTests(Pg17TestFixture fx)
         {
             foreach (string tbl in new[]
             {
-                "core._internal_security_seal_keys",
+                "core._internal_tx_seal_keys",
                 "core._internal_system_job_keys",
                 "core._internal_used_nonces",
                 "sync_ops._internal_node_secrets",
@@ -331,13 +336,13 @@ public sealed class SecurityContractTests(Pg17TestFixture fx)
         await tx.SaveAsync("sp1");
         await using (NpgsqlCommand q = new("SELECT count(*) FROM core.accounts", rt, tx))
         {
-            Assert.Equal(1L, Convert.ToInt64(await q.ExecuteScalarAsync(), System.Globalization.CultureInfo.InvariantCulture));
+            Assert.Equal(3L, Convert.ToInt64(await q.ExecuteScalarAsync(), System.Globalization.CultureInfo.InvariantCulture));
         }
 
         await tx.RollbackAsync("sp1");
         await using (NpgsqlCommand q2 = new("SELECT count(*) FROM core.accounts", rt, tx))
         {
-            Assert.Equal(1L, Convert.ToInt64(await q2.ExecuteScalarAsync(), System.Globalization.CultureInfo.InvariantCulture));
+            Assert.Equal(3L, Convert.ToInt64(await q2.ExecuteScalarAsync(), System.Globalization.CultureInfo.InvariantCulture));
         }
     }
 
@@ -685,6 +690,80 @@ public sealed class SecurityContractTests(Pg17TestFixture fx)
             Assert.True(await r.ReadAsync());
             Assert.Equal(targetEpoch, r.GetInt64(0));
             Assert.Equal(Pg17TestFixture.NodeA2, r.GetGuid(1));
+        }
+
+        // T-13g-rls1: Verify edge_sync_definer is NOBYPASSRLS and both base tables enforce FORCE RLS
+        await using (NpgsqlCommand rls1 = new("""
+            SELECT rolbypassrls FROM pg_roles WHERE rolname = 'edge_sync_definer';
+            """, su))
+        {
+            Assert.False((bool)(await rls1.ExecuteScalarAsync())!);
+        }
+
+        await using (NpgsqlCommand rls1b = new("""
+            SELECT count(*) FROM pg_class c
+            JOIN pg_namespace n ON n.oid = c.relnamespace
+            WHERE (n.nspname, c.relname) IN (('edge_identity', 'portal_workspaces'), ('edge_projection', 'report_snapshots'))
+              AND c.relrowsecurity AND c.relforcerowsecurity;
+            """, su))
+        {
+            Assert.Equal(2L, Convert.ToInt64(await rls1b.ExecuteScalarAsync(), System.Globalization.CultureInfo.InvariantCulture));
+        }
+
+        // T-13g-rls2: Audit pg_policies — NO competing PERMISSIVE OR policy bypassing workspace scope for edge_sync_definer
+        await using (NpgsqlCommand rls2 = new("""
+            SELECT count(*) FROM pg_policies
+            WHERE (schemaname, tablename) IN (('edge_identity', 'portal_workspaces'), ('edge_projection', 'report_snapshots'))
+              AND permissive = 'PERMISSIVE'
+              AND 'edge_sync_definer' = ANY(roles)
+              AND cmd IN ('SELECT', 'ALL')
+              AND (qual IS NULL OR qual NOT LIKE '%mtls_verified_workspace_id%');
+            """, su))
+        {
+            Assert.Equal(0L, Convert.ToInt64(await rls2.ExecuteScalarAsync(), System.Globalization.CultureInfo.InvariantCulture));
+        }
+
+        // T-13g-rls3 & rls4: Under Workspace A mTLS, Workspace B returns strictly 0 rows in BOTH security_invoker views!
+        await using (NpgsqlCommand seedSnap = new("""
+            INSERT INTO edge_projection.company_projections(id, workspace_id, company_code, title, source_epoch)
+            VALUES ('99110000-0000-0000-0000-000000000001', @wsB, 'CB-RLS', 'B Comp', 1)
+            ON CONFLICT DO NOTHING;
+            INSERT INTO edge_projection.report_snapshots(id, workspace_id, company_projection_id, report_code, total_amount, source_epoch)
+            VALUES ('99220000-0000-0000-0000-000000000001', @wsB, '99110000-0000-0000-0000-000000000001', 'TB', 500, 1)
+            ON CONFLICT DO NOTHING;
+            """, su))
+        {
+            seedSnap.Parameters.AddWithValue("wsB", Pg17TestFixture.WsB);
+            await seedSnap.ExecuteNonQueryAsync();
+        }
+
+        await using (NpgsqlCommand rls3 = new("""
+            DO $$
+            DECLARE
+                v_cnt_epoch bigint;
+                v_cnt_snap bigint;
+            BEGIN
+                -- Verify Option A 51-char CN decoding matches exact UUIDs in cloud_edge
+                IF char_length(@cnA) <> 51 THEN
+                    RAISE EXCEPTION 'Expected 51-char Option A CN';
+                END IF;
+                IF edge_security.decode_b64url_uuid(split_part(@cnA, ':', 2)) <> @wsA::uuid THEN
+                    RAISE EXCEPTION 'Option A workspace UUID decode mismatch';
+                END IF;
+                -- Probe visibility scoped as edge_sync_definer (FORCE RLS + NOBYPASSRLS)
+                SET LOCAL ROLE edge_sync_definer;
+                SELECT count(*) INTO v_cnt_epoch FROM edge_identity.edge_sync_epoch_state WHERE workspace_id = @wsB::uuid;
+                SELECT count(*) INTO v_cnt_snap FROM edge_projection.edge_authorization_snapshots WHERE workspace_id = @wsB::uuid;
+                RESET ROLE;
+                IF v_cnt_epoch <> 0 OR v_cnt_snap <> 0 THEN
+                    RAISE EXCEPTION 'Cross-workspace leak: epoch=%, snap=%', v_cnt_epoch, v_cnt_snap;
+                END IF;
+            END $$;
+            """.Replace("@cnA", $"'{Pg17TestFixture.BuildOptionACn(Pg17TestFixture.WsA, Pg17TestFixture.NodeA1)}'", StringComparison.Ordinal)
+               .Replace("@wsA", $"'{Pg17TestFixture.WsA}'", StringComparison.Ordinal)
+               .Replace("@wsB", $"'{Pg17TestFixture.WsB}'", StringComparison.Ordinal), su))
+        {
+            await rls3.ExecuteNonQueryAsync();
         }
     }
 

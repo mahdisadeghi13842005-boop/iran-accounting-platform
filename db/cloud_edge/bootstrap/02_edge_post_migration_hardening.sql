@@ -44,8 +44,12 @@ GRANT EXECUTE ON FUNCTION edge_security.clear_edge_promotion_tx_context() TO edg
 GRANT EXECUTE ON FUNCTION edge_security.verify_edge_promotion_tx_workspace() TO edge_sync_definer, edge_security_definer;
 
 GRANT EXECUTE ON FUNCTION edge_security.mtls_verified_cn() TO edge_security_definer, edge_sync_definer;
+GRANT EXECUTE ON FUNCTION edge_security.decode_b64url_uuid(text) TO edge_security_definer, edge_sync_definer;
 GRANT EXECUTE ON FUNCTION edge_security.mtls_verified_workspace_id() TO edge_security_definer, edge_sync_definer, edge_sync_ingestor;
 GRANT EXECUTE ON FUNCTION edge_security.mtls_verified_node_id() TO edge_security_definer, edge_sync_definer, edge_sync_ingestor;
+
+GRANT SELECT ON edge_identity.edge_sync_epoch_state TO edge_sync_definer;
+GRANT SELECT ON edge_projection.edge_authorization_snapshots TO edge_sync_definer, edge_portal_runtime;
 
 GRANT EXECUTE ON FUNCTION edge_security.verify_rsassa_pss_sha256(text, bytea, bytea) TO edge_schema_migrator, edge_security_definer;
 GRANT EXECUTE ON FUNCTION edge_security.set_edge_portal_tx_context(uuid, uuid, text, timestamptz, integer) TO edge_portal_runtime;
@@ -75,3 +79,7 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON edge_identity.portal_roles, edge_staging
 
 -- Needed for edge_sync_ingestor to test T-13e deferred trigger rollback via authorized definer path
 -- (Note: direct access to _internal_* remains strictly revoked -> 42501!)
+
+-- Explicit ADR-DB-001 privilege check: sslinfo.ssl_client_dn_field granted strictly to edge_security_definer
+REVOKE ALL ON FUNCTION extensions.ssl_client_dn_field(text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION extensions.ssl_client_dn_field(text) TO edge_security_definer;

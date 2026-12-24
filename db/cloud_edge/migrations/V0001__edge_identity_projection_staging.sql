@@ -1,4 +1,6 @@
--- CloudEdge Migration V0001: Edge meta registry, E1..E8 entities, 5 _internal_* tables, ENABLE + FORCE RLS
+-- CloudEdge Migration V0001: ADR-DB-001 sslinfo, Edge meta registry, E1..E8 entities, 5 _internal_* tables, ENABLE + FORCE RLS
+
+CREATE EXTENSION IF NOT EXISTS sslinfo SCHEMA extensions;
 
 CREATE TABLE IF NOT EXISTS edge_meta.__edge_schema_migrations (
     version text PRIMARY KEY,

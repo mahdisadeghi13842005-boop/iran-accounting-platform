@@ -24,6 +24,7 @@ BEGIN
         'app_security_definer',
         'sync_ingress_definer',
         'sync_governance_definer',
+        'core_source_tx_definer',
         'app_runtime',
         'sync_agent_db',
         'backup_db'
@@ -42,6 +43,7 @@ ALTER ROLE schema_migrator WITH LOGIN PASSWORD :'pw_schema_migrator';
 ALTER ROLE app_security_definer WITH NOLOGIN;
 ALTER ROLE sync_ingress_definer WITH NOLOGIN;
 ALTER ROLE sync_governance_definer WITH NOLOGIN;
+ALTER ROLE core_source_tx_definer WITH NOLOGIN;
 ALTER ROLE app_runtime WITH LOGIN PASSWORD :'pw_app_runtime';
 ALTER ROLE sync_agent_db WITH LOGIN PASSWORD :'pw_sync_agent_db';
 ALTER ROLE backup_db WITH LOGIN REPLICATION NOINHERIT PASSWORD :'pw_backup_db';
@@ -85,11 +87,11 @@ ALTER SCHEMA backup_ops OWNER TO schema_migrator;
 
 REVOKE ALL ON SCHEMA extensions, meta, app_security, core, sync_ops, backup_ops FROM PUBLIC;
 
-GRANT USAGE ON SCHEMA extensions TO schema_migrator, app_security_definer, sync_ingress_definer, sync_governance_definer, app_runtime, sync_agent_db;
+GRANT USAGE ON SCHEMA extensions TO schema_migrator, app_security_definer, sync_ingress_definer, sync_governance_definer, core_source_tx_definer, app_runtime, sync_agent_db;
 GRANT USAGE, CREATE ON SCHEMA meta, app_security, core, sync_ops, backup_ops TO schema_migrator;
 
-GRANT USAGE ON SCHEMA app_security TO app_security_definer, sync_ingress_definer, sync_governance_definer, app_runtime, sync_agent_db;
-GRANT USAGE ON SCHEMA core TO app_security_definer, sync_ingress_definer, sync_governance_definer, app_runtime;
+GRANT USAGE ON SCHEMA app_security TO app_security_definer, sync_ingress_definer, sync_governance_definer, core_source_tx_definer, app_runtime, sync_agent_db;
+GRANT USAGE ON SCHEMA core TO app_security_definer, sync_ingress_definer, sync_governance_definer, core_source_tx_definer, app_runtime;
 GRANT USAGE ON SCHEMA sync_ops TO app_security_definer, sync_ingress_definer, sync_governance_definer, app_runtime, sync_agent_db;
 GRANT USAGE ON SCHEMA backup_ops TO app_security_definer, app_runtime;
 

@@ -26,7 +26,7 @@ public sealed partial class StructuralAuditTests(Pg17TestFixture fx)
             cmd.Parameters.AddWithValue("roles", new[]
             {
                 "schema_migrator", "app_security_definer", "sync_ingress_definer",
-                "sync_governance_definer", "app_runtime", "sync_agent_db", "backup_db"
+                "sync_governance_definer", "core_source_tx_definer", "app_runtime", "sync_agent_db", "backup_db"
             });
             Assert.Null(await cmd.ExecuteScalarAsync());
         }
@@ -71,7 +71,7 @@ public sealed partial class StructuralAuditTests(Pg17TestFixture fx)
             cmd.Parameters.AddWithValue("roles", new[]
             {
                 "schema_migrator", "app_security_definer", "sync_ingress_definer",
-                "sync_governance_definer", "app_runtime", "sync_agent_db", "backup_db"
+                "sync_governance_definer", "core_source_tx_definer", "app_runtime", "sync_agent_db", "backup_db"
             });
             Assert.Null(await cmd.ExecuteScalarAsync());
         }

@@ -25,7 +25,7 @@ public sealed class BackupTests(Pg17TestFixture fx)
     {
         await using (NpgsqlConnection local = await fx.OpenLocalAsync("backup_db", fx.BackupDbPw))
         {
-            foreach (string tbl in new[] { "core.accounts", "core._internal_security_seal_keys", "sync_ops.sync_nodes", "backup_ops.backup_jobs" })
+            foreach (string tbl in new[] { "core.accounts", "core._internal_tx_seal_keys", "sync_ops.sync_nodes", "backup_ops.backup_jobs" })
             {
                 PostgresException ex = await Assert.ThrowsAsync<PostgresException>(async () =>
                 {

@@ -258,80 +258,59 @@ jobs:
             -in "$MTLS_DIR/server.csr" -out "$MTLS_DIR/server-raw.crt")
           openssl x509 -in "$MTLS_DIR/server-raw.crt" -out "$MTLS_DIR/server.crt"
 
-          # Helper to generate a DER PKCS#10 CSR with exact CN (supports >64 char ah-sync-node:<uuid>:<uuid>)
-          cat > "$MTLS_DIR/make_csr.py" << 'PY'
-          import base64, subprocess, sys
-
-          key_path, cn, out_csr = sys.argv[1], sys.argv[2], sys.argv[3]
-
-          def der_len(n: int) -> bytes:
-              if n < 0x80:
-                  return bytes([n])
-              b = n.to_bytes((n.bit_length() + 7) // 8, "big")
-              return bytes([0x80 | len(b)]) + b
-
-          def der_tlv(tag: int, body: bytes) -> bytes:
-              return bytes([tag]) + der_len(len(body)) + body
-
-          def der_seq(*items: bytes) -> bytes:
-              return der_tlv(0x30, b"".join(items))
-
-          def der_set(*items: bytes) -> bytes:
-              return der_tlv(0x31, b"".join(items))
-
-          # Extract SubjectPublicKeyInfo DER from key
-          spki = subprocess.check_output(["openssl", "rsa", "-in", key_path, "-pubout", "-outform", "DER"])
-          # OID 2.5.4.3 (commonName) = 55 04 03
-          oid_cn = der_tlv(0x06, bytes([0x55, 0x04, 0x03]))
-          val_cn = der_tlv(0x0C, cn.encode("utf-8"))
-          subject = der_seq(der_set(der_seq(oid_cn, val_cn)))
-          version = der_tlv(0x02, b"\x00")
-          attrs = der_tlv(0xA0, b"")
-          cert_req_info = der_seq(version, subject, spki, attrs)
-
-          # Sign CertificationRequestInfo with sha256WithRSAEncryption (OID 1.2.840.113549.1.1.11)
-          sig = subprocess.check_output(["openssl", "dgst", "-sha256", "-sign", key_path], input=cert_req_info)
-          sig_alg = der_seq(der_tlv(0x06, bytes.fromhex("2a864886f70d01010b")), der_tlv(0x05, b""))
-          sig_bits = der_tlv(0x03, b"\x00" + sig)
-          csr_der = der_seq(cert_req_info, sig_alg, sig_bits)
-
-          b64 = base64.encodebytes(csr_der).decode("ascii")
-          with open(out_csr, "w", encoding="ascii") as f:
-              f.write("-----BEGIN CERTIFICATE REQUEST-----\n" + b64 + "-----END CERTIFICATE REQUEST-----\n")
+          # Helper to encode canonical 16-byte big-endian UUID to 22-char Base64URL without padding (Option A, 51-char CN)
+          b64url_uuid() {
+            python3 - "$1" << 'PY'
+          import base64, sys, uuid
+          print(base64.urlsafe_b64encode(uuid.UUID(sys.argv[1]).bytes).rstrip(b"=").decode("ascii"))
           PY
+          }
 
-          # Helper to issue valid client cert with exact CN=ah-sync-node:<uuid>:<uuid>
+          make_option_a_cn() {
+            local ws_b64 node_b64 cn
+            ws_b64="$(b64url_uuid "$1")"
+            node_b64="$(b64url_uuid "$2")"
+            cn="ah-sn:${ws_b64}:${node_b64}"
+            if [ "${#cn}" -ne 51 ]; then
+              echo "ERROR: Expected 51-char CN, got ${#cn}: $cn" >&2
+              exit 1
+            fi
+            echo "$cn"
+          }
+
+          # Helper to issue valid client cert using standard openssl req -subj (51-char CN fits RFC 5280 64-byte limit!)
           issue_client() {
             local name="$1"
-            local cn="$2"
+            local ws_id="$2"
+            local node_id="$3"
+            local cn
+            cn="$(make_option_a_cn "$ws_id" "$node_id")"
             openssl genrsa -out "$MTLS_DIR/${name}.key" 2048
-            python3 "$MTLS_DIR/make_csr.py" "$MTLS_DIR/${name}.key" "$cn" "$MTLS_DIR/${name}.csr"
+            openssl req -new -key "$MTLS_DIR/${name}.key" -subj "/CN=${cn}" -out "$MTLS_DIR/${name}.csr"
             (cd "$MTLS_DIR/inter" && openssl ca -batch -config openssl.cnf -extensions v3_client \
               -in "$MTLS_DIR/${name}.csr" -out "$MTLS_DIR/${name}-raw.crt")
             openssl x509 -in "$MTLS_DIR/${name}-raw.crt" -out "$MTLS_DIR/${name}.crt"
-            echo "Issued $name: $(openssl x509 -in "$MTLS_DIR/${name}.crt" -noout -subject)"
+            echo "Issued $name (len=${#cn}): $(openssl x509 -in "$MTLS_DIR/${name}.crt" -noout -subject)"
           }
 
-          issue_client "node-a1" "ah-sync-node:11111111-1111-1111-1111-111111111111:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
-          issue_client "node-a2" "ah-sync-node:11111111-1111-1111-1111-111111111111:bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
-          issue_client "node-a3" "ah-sync-node:11111111-1111-1111-1111-111111111111:cccccccc-cccc-cccc-cccc-cccccccccccc"
-          issue_client "node-b1" "ah-sync-node:22222222-2222-2222-2222-222222222222:dddddddd-dddd-dddd-dddd-dddddddddddd"
-          issue_client "node-revokable" "ah-sync-node:11111111-1111-1111-1111-111111111111:eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee"
+          issue_client "node-a1" "11111111-1111-1111-1111-111111111111" "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+          issue_client "node-a2" "11111111-1111-1111-1111-111111111111" "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+          issue_client "node-a3" "11111111-1111-1111-1111-111111111111" "cccccccc-cccc-cccc-cccc-cccccccccccc"
+          issue_client "node-b1" "22222222-2222-2222-2222-222222222222" "dddddddd-dddd-dddd-dddd-dddddddddddd"
+          issue_client "node-revokable" "11111111-1111-1111-1111-111111111111" "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee"
 
           # Expired client cert
+          CN_EXPIRED="$(make_option_a_cn "11111111-1111-1111-1111-111111111111" "ffffffff-ffff-ffff-ffff-ffffffffffff")"
           openssl genrsa -out "$MTLS_DIR/client-expired.key" 2048
-          python3 "$MTLS_DIR/make_csr.py" "$MTLS_DIR/client-expired.key" \
-            "ah-sync-node:11111111-1111-1111-1111-111111111111:ffffffff-ffff-ffff-ffff-ffffffffffff" \
-            "$MTLS_DIR/client-expired.csr"
+          openssl req -new -key "$MTLS_DIR/client-expired.key" -subj "/CN=${CN_EXPIRED}" -out "$MTLS_DIR/client-expired.csr"
           (cd "$MTLS_DIR/inter" && openssl ca -batch -config openssl.cnf -extensions v3_client \
             -startdate 20200101000000Z -enddate 20200102000000Z \
             -in "$MTLS_DIR/client-expired.csr" -out "$MTLS_DIR/client-expired.crt")
 
           # Untrusted self-signed client cert
+          CN_SELF="$(make_option_a_cn "11111111-1111-1111-1111-111111111111" "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa")"
           openssl genrsa -out "$MTLS_DIR/client-self-signed.key" 2048
-          python3 "$MTLS_DIR/make_csr.py" "$MTLS_DIR/client-self-signed.key" \
-            "ah-sync-node:11111111-1111-1111-1111-111111111111:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa" \
-            "$MTLS_DIR/client-self-signed.csr"
+          openssl req -new -key "$MTLS_DIR/client-self-signed.key" -subj "/CN=${CN_SELF}" -out "$MTLS_DIR/client-self-signed.csr"
           openssl x509 -req -in "$MTLS_DIR/client-self-signed.csr" \
             -signkey "$MTLS_DIR/client-self-signed.key" -sha256 -days 30 \
             -out "$MTLS_DIR/client-self-signed.crt"
@@ -385,8 +364,8 @@ jobs:
           ident_file = '/etc/postgresql/pg_ident.conf'
           EOF
             cat > "$MTLS_DIR/$cfg/pg_ident.conf" << 'EOF'
-          sync_node_map  /^ah-sync-node:[0-9a-f-]+:[0-9a-f-]+$  sync_agent_db
-          edge_sync_map  /^ah-sync-node:[0-9a-f-]+:[0-9a-f-]+$  edge_sync_ingestor
+          sync_node_map  /^ah-sn:[A-Za-z0-9_-]{21}[AQgw]:[A-Za-z0-9_-]{21}[AQgw]$  sync_agent_db
+          edge_sync_map  /^ah-sn:[A-Za-z0-9_-]{21}[AQgw]:[A-Za-z0-9_-]{21}[AQgw]$  edge_sync_ingestor
           EOF
             chmod 644 "$MTLS_DIR/$cfg/postgresql.conf" "$MTLS_DIR/$cfg/pg_ident.conf"
           done
@@ -454,20 +433,26 @@ jobs:
 
           for ctr in ah-local-core-pg17 ah-cloud-edge-pg17; do
             ready=0
-            for i in $(seq 1 30); do
+            consec=0
+            for i in $(seq 1 40); do
               if ! docker ps -q -f "name=^${ctr}$" | grep -q .; then
                 echo "=== $ctr exited early; logs: ==="
                 docker logs "$ctr" || true
                 exit 1
               fi
               if docker exec -e PGPASSWORD="$SU_PW" "$ctr" psql -h 127.0.0.1 -U postgres -tAc "SELECT 1;" >/dev/null 2>&1; then
-                ready=1
-                break
+                consec=$((consec + 1))
+                if [ "$consec" -ge 2 ]; then
+                  ready=1
+                  break
+                fi
+              else
+                consec=0
               fi
               sleep 1
             done
             if [ "$ready" -ne 1 ]; then
-              echo "=== $ctr did not become ready; logs: ==="
+              echo "=== $ctr did not become ready (2 consecutive checks); logs: ==="
               docker logs "$ctr" || true
               exit 1
             fi
@@ -557,6 +542,12 @@ jobs:
 
           docker exec -i ah-cloud-edge-pg17 psql -U postgres -d cloud_edge_db -v ON_ERROR_STOP=1 \
             < db/cloud_edge/bootstrap/02_edge_post_migration_hardening.sql
+
+          echo "=== ADR-DB-001 sslinfo Verification ==="
+          docker exec ah-local-core-pg17 psql -U postgres -d local_core_db -v ON_ERROR_STOP=1 -c \
+            "SELECT e.extname, n.nspname, e.extversion, has_function_privilege('sync_ingress_definer', 'extensions.ssl_client_dn_field(text)', 'EXECUTE') AS ingress_exec, has_function_privilege('app_runtime', 'extensions.ssl_client_dn_field(text)', 'EXECUTE') AS runtime_exec FROM pg_extension e JOIN pg_namespace n ON n.oid = e.extnamespace WHERE e.extname = 'sslinfo';"
+          docker exec ah-cloud-edge-pg17 psql -U postgres -d cloud_edge_db -v ON_ERROR_STOP=1 -c \
+            "SELECT e.extname, n.nspname, e.extversion, has_function_privilege('edge_security_definer', 'extensions.ssl_client_dn_field(text)', 'EXECUTE') AS secdef_exec, has_function_privilege('edge_portal_runtime', 'extensions.ssl_client_dn_field(text)', 'EXECUTE') AS runtime_exec FROM pg_extension e JOIN pg_namespace n ON n.oid = e.extnamespace WHERE e.extname = 'sslinfo';"
 
       - name: Run full PostgreSQL 17 Security Integration Suite (AUDIT, B-01..03, S-01..08, T-01..18)
         shell: bash
