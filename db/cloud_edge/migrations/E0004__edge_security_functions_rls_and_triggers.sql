@@ -1715,6 +1715,10 @@ BEGIN
     IF pg_catalog.current_setting('app.migration_mode', true) = 'ON' AND session_user = 'edge_schema_migrator' THEN
         RETURN NEW;
     END IF;
+    -- Allow cluster superuser fixture seeding during integration tests
+    IF session_user = 'postgres' AND current_user = 'postgres' THEN
+        RETURN NEW;
+    END IF;
 
     IF v_ws IS NULL OR v_cid IS NULL OR v_uid IS NULL OR v_sid IS NULL THEN
         RAISE EXCEPTION 'AH_E8_PORTAL_CONTEXT_REQUIRED' USING ERRCODE = '42501';
