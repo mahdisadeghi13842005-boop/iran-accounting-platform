@@ -704,14 +704,16 @@ public sealed class SecurityContractTests(Pg17TestFixture fx)
             await tx.CommitAsync();
         }
 
-        // VERIFY_ONLY & REVOKED ingress keys cannot mint new seal
+        // VERIFY_ONLY & REVOKED ingress keys cannot mint new seal; savepoint rollback confirms seal cleared
         foreach (string keyId in new[] { "ingress-vo", "ingress-rv" })
         {
             await using NpgsqlTransaction tx = await conn.BeginTransactionAsync();
+            await tx.SaveAsync("sp_t14");
             PostgresException ex = await Assert.ThrowsAsync<PostgresException>(async () =>
                 await fx.ActivateSyncAgentContextAsync(conn, tx, Pg17TestFixture.WsA, Pg17TestFixture.NodeA1, serialA1, Pg17TestFixture.NodeA1Secret, $"t14-{keyId}-{Guid.NewGuid():N}", ingressKeyId: keyId));
             Assert.Contains("AH_INGRESS_KEY_NOT_ACTIVE", ex.MessageText, StringComparison.Ordinal);
 
+            await tx.RollbackAsync("sp_t14");
             await using NpgsqlCommand chk = new("SELECT COALESCE(current_setting('app.ingress_mac', true), '')", conn, tx);
             Assert.Equal(string.Empty, Convert.ToString(await chk.ExecuteScalarAsync(), System.Globalization.CultureInfo.InvariantCulture));
             await tx.RollbackAsync();
