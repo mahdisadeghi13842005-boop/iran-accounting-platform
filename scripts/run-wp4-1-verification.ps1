@@ -231,7 +231,7 @@ try {
             $p2 = Join-Path $repoRoot "src/CloudEdge/AccountantHub.Portal.Api/Program.cs"
             $t2 = [System.IO.File]::ReadAllText($p2, [System.Text.Encoding]::UTF8)
             $m2 = Replace-Once $t2 "using AccountantHub.Contracts.CloudEdge;" "using AccountantHub.Contracts.CloudEdge;`nusing AccountantHub.Domain.Common;" $p2
-            $m2 = Replace-Once $m2 "WebApplicationBuilder builder = WebApplication.CreateBuilder(args);" "WebApplicationBuilder builder = WebApplication.CreateBuilder(args);`n_ = typeof(IDomainModuleMarker);" $p2
+            $m2 = Replace-Once $m2 "WebApplicationBuilder builder = WebApplication.CreateBuilder(args);" "WebApplicationBuilder builder = WebApplication.CreateBuilder(args);`nbuilder.Configuration[`"Arch02Probe`"] = typeof(IDomainModuleMarker).FullName;" $p2
             [System.IO.File]::WriteAllText($p2, $m2, (New-Object System.Text.UTF8Encoding($false)))
         } `
         -RequiredFailedTests @(

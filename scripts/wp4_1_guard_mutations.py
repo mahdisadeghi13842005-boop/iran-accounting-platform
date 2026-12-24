@@ -140,7 +140,7 @@ def apply_case(case_id: str, repo_root: Path, backup_dir: Path) -> None:
             prog_mutated,
             "WebApplicationBuilder builder = WebApplication.CreateBuilder(args);",
             "WebApplicationBuilder builder = WebApplication.CreateBuilder(args);\n"
-            "_ = typeof(IDomainModuleMarker);",
+            'builder.Configuration["Arch02Probe"] = typeof(IDomainModuleMarker).FullName;',
             str(prog),
         )
         prog.write_text(prog_mutated, encoding="utf-8", newline="\n")
