@@ -202,11 +202,15 @@ public sealed class Section4P1Tests(Pg17TestFixture fx)
             await seed.ExecuteNonQueryAsync();
         }
 
-        // Deactivating workspace_membership propagates to BOTH company_memberships automatically
-        await using (NpgsqlCommand deact = new("UPDATE core.workspace_memberships SET is_active = false WHERE id = @wm", su))
+        // Deactivating workspace_membership under real app_runtime USER seal propagates to BOTH company_memberships automatically
+        await using (NpgsqlConnection rt = await fx.OpenLocalAsync("app_runtime", fx.AppRuntimePw))
+        await using (NpgsqlTransaction tx = await rt.BeginTransactionAsync())
         {
+            await fx.ActivateLocalUserContextAsync(rt, tx, Pg17TestFixture.WsA, Pg17TestFixture.UserA1, Pg17TestFixture.SessionA1, Pg17TestFixture.CompA1);
+            await using NpgsqlCommand deact = new("UPDATE core.workspace_memberships SET is_active = false WHERE id = @wm", rt, tx);
             deact.Parameters.AddWithValue("wm", wmId);
             await deact.ExecuteNonQueryAsync();
+            await tx.CommitAsync();
         }
 
         await using (NpgsqlCommand cnt = new("SELECT count(*) FROM core.company_memberships WHERE user_id = @u AND is_active", su))

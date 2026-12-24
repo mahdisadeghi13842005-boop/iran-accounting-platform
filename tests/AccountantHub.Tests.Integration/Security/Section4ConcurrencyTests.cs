@@ -99,7 +99,7 @@ public sealed class Section4ConcurrencyTests(Pg17TestFixture fx)
     {
         Task[] tasks = Enumerable.Range(0, 2).Select(idx => Task.Run(async () =>
         {
-            int[][] keys = idx == 0 ? [[4303, 100], [4303, 50]] : [[4303, 50], [4303, 100]];
+            int[,] keys = idx == 0 ? new[,] { { 4303, 100 }, { 4303, 50 } } : new[,] { { 4303, 50 }, { 4303, 100 } };
             await using NpgsqlConnection rt = await fx.OpenLocalAsync("app_runtime", fx.AppRuntimePw);
             await using NpgsqlTransaction tx = await rt.BeginTransactionAsync();
             await fx.ActivateLocalUserContextAsync(rt, tx, Pg17TestFixture.WsA, Pg17TestFixture.UserA1, Pg17TestFixture.SessionA1, Pg17TestFixture.CompA1);
@@ -221,6 +221,7 @@ public sealed class Section4ConcurrencyTests(Pg17TestFixture fx)
                 await pre.ExecuteNonQueryAsync();
             }
 
+            await tx.SaveAsync("sp_pre");
             PostgresException ex = await Assert.ThrowsAsync<PostgresException>(async () =>
             {
                 await using NpgsqlCommand lk = new("SELECT app_security.acquire_and_seal_source_tx_lock(ARRAY[[4303, 777]])", rt, tx);
@@ -229,6 +230,7 @@ public sealed class Section4ConcurrencyTests(Pg17TestFixture fx)
             Assert.Equal("55P03", ex.SqlState);
             Assert.Contains("AH_PREEXISTING_LOCK_VIOLATION", ex.MessageText, StringComparison.Ordinal);
 
+            await tx.RollbackAsync("sp_pre");
             // Assert ZERO advisory locks in classid 4303 were acquired
             await using (NpgsqlCommand chk = new("SELECT count(*) FROM pg_locks WHERE pid = pg_backend_pid() AND locktype = 'advisory' AND classid = 4303", rt, tx))
             {

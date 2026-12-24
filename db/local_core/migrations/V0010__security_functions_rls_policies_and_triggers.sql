@@ -2156,9 +2156,7 @@ BEGIN
     IF NEW.currency_code IS DISTINCT FROM v_expected_curr THEN
         RAISE EXCEPTION 'AH_CF_LINE_CURRENCY_MISMATCH' USING ERRCODE = '22023';
     END IF;
-    IF NEW.currency_code = v_base_curr AND (NEW.exchange_rate <> 1 OR NEW.tx_amount <> NEW.base_amount) THEN
-        RAISE EXCEPTION 'AH_CF_BASE_CURRENCY_RATE_MUST_BE_ONE' USING ERRCODE = '22023';
-    END IF;
+    -- Base-currency rate=1 and tx=base enforced directly by declarative CHECK ck_cf_events_base_currency_norm (23514)
     IF NEW.status = 'POSTED' AND v_je_status IS DISTINCT FROM 'POSTED' THEN
         RAISE EXCEPTION 'AH_CF_REQUIRES_POSTED_ENTRY' USING ERRCODE = '22023';
     END IF;

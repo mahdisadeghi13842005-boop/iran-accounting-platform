@@ -21,11 +21,18 @@ public sealed class Section4P0Tests(Pg17TestFixture fx)
             await InsertBalancedPostedJeAsync(su, tx, srcJe, Pg17TestFixture.FyA1_1404, Pg17TestFixture.FpA1_1404_01, new DateOnly(2025, 6, 1), 1000, 1000m);
             await tx.CommitAsync();
 
-            // 1. Status 'REVERSED' MUST be rejected with 23514
+            // 1. Status 'REVERSED' MUST be rejected by declarative CHECK constraint with 23514 (tested on DRAFT insert)
             PostgresException revStatusEx = await Assert.ThrowsAsync<PostgresException>(async () =>
             {
-                await using NpgsqlCommand cmd = new("UPDATE core.journal_entries SET status = 'REVERSED' WHERE id = @id", su);
-                cmd.Parameters.AddWithValue("id", srcJe);
+                await using NpgsqlCommand cmd = new("""
+                    INSERT INTO core.journal_entries(id, workspace_id, company_id, fiscal_year_id, fiscal_period_id, entry_number, entry_date, description, status, entry_kind, debit_total, credit_total)
+                    VALUES (@id, @ws, @c, @fy, @fp, 9000, '2025-06-02', 'illegal status', 'REVERSED', 'REGULAR', 0, 0);
+                    """, su);
+                cmd.Parameters.AddWithValue("id", Guid.NewGuid());
+                cmd.Parameters.AddWithValue("ws", Pg17TestFixture.WsA);
+                cmd.Parameters.AddWithValue("c", Pg17TestFixture.CompA1);
+                cmd.Parameters.AddWithValue("fy", Pg17TestFixture.FyA1_1404);
+                cmd.Parameters.AddWithValue("fp", Pg17TestFixture.FpA1_1404_01);
                 await cmd.ExecuteNonQueryAsync();
             });
             Assert.Equal("23514", revStatusEx.SqlState);

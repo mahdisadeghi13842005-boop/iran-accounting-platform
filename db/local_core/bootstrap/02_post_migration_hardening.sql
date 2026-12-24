@@ -150,6 +150,9 @@ GRANT SELECT ON
     core.currencies,
     core.approval_requests
 TO core_source_tx_definer;
+-- PG17 requires UPDATE privilege to acquire FOR SHARE row lock in R1.4 pattern;
+-- FORCE RLS has NO UPDATE policy on core.accounts for core_source_tx_definer, so actual UPDATEs remain 100% blocked.
+GRANT UPDATE (id) ON core.accounts TO core_source_tx_definer;
 
 -- app_runtime table grants (ZERO access to ANY _internal_* table!)
 GRANT SELECT ON

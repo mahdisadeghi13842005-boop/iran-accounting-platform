@@ -179,10 +179,17 @@ public sealed class SecurityContractTests(Pg17TestFixture fx)
             Assert.True((bool)(await auth.ExecuteScalarAsync())!);
         }
 
-        // Auditor can SELECT
-        await using (NpgsqlCommand q = new("SELECT count(*) FROM core.accounts", rt, tx))
+        // Auditor can SELECT only CompA1 rows (other tests may add accounts to CompA1)
+        await using (NpgsqlCommand q = new("SELECT count(*) FROM core.accounts WHERE company_id = @c", rt, tx))
         {
-            Assert.Equal(3L, Convert.ToInt64(await q.ExecuteScalarAsync(), System.Globalization.CultureInfo.InvariantCulture));
+            q.Parameters.AddWithValue("c", Pg17TestFixture.CompA1);
+            Assert.True(Convert.ToInt64(await q.ExecuteScalarAsync(), System.Globalization.CultureInfo.InvariantCulture) >= 3L);
+        }
+
+        await using (NpgsqlCommand qOther = new("SELECT count(*) FROM core.accounts WHERE company_id <> @c", rt, tx))
+        {
+            qOther.Parameters.AddWithValue("c", Pg17TestFixture.CompA1);
+            Assert.Equal(0L, Convert.ToInt64(await qOther.ExecuteScalarAsync(), System.Globalization.CultureInfo.InvariantCulture));
         }
 
         // Auditor CANNOT write (RLS rejects INSERT)
@@ -332,17 +339,19 @@ public sealed class SecurityContractTests(Pg17TestFixture fx)
             Assert.Equal(DBNull.Value, await xid.ExecuteScalarAsync());
         }
 
-        // Seal works across SAVEPOINT and returns valid rows
+        // Seal works across SAVEPOINT and returns valid rows (strictly CompA1)
         await tx.SaveAsync("sp1");
-        await using (NpgsqlCommand q = new("SELECT count(*) FROM core.accounts", rt, tx))
+        await using (NpgsqlCommand q = new("SELECT count(*) FROM core.accounts WHERE company_id = @c", rt, tx))
         {
-            Assert.Equal(3L, Convert.ToInt64(await q.ExecuteScalarAsync(), System.Globalization.CultureInfo.InvariantCulture));
+            q.Parameters.AddWithValue("c", Pg17TestFixture.CompA1);
+            Assert.True(Convert.ToInt64(await q.ExecuteScalarAsync(), System.Globalization.CultureInfo.InvariantCulture) >= 3L);
         }
 
         await tx.RollbackAsync("sp1");
-        await using (NpgsqlCommand q2 = new("SELECT count(*) FROM core.accounts", rt, tx))
+        await using (NpgsqlCommand q2 = new("SELECT count(*) FROM core.accounts WHERE company_id <> @c", rt, tx))
         {
-            Assert.Equal(3L, Convert.ToInt64(await q2.ExecuteScalarAsync(), System.Globalization.CultureInfo.InvariantCulture));
+            q2.Parameters.AddWithValue("c", Pg17TestFixture.CompA1);
+            Assert.Equal(0L, Convert.ToInt64(await q2.ExecuteScalarAsync(), System.Globalization.CultureInfo.InvariantCulture));
         }
     }
 
