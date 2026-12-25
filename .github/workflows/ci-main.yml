@@ -519,6 +519,38 @@ jobs:
           docker exec -i ah-local-core-pg17 psql -U postgres -d local_core_db -v ON_ERROR_STOP=1 \
             < db/local_core/bootstrap/02_post_migration_hardening.sql
 
+          # Apply Post-V0011 Hardening TWICE and assert 100% catalog idempotency (RLS-CAT-03 & ACLs)
+          cat_snap_local() {
+            docker exec ah-local-core-pg17 psql -U postgres -d local_core_db -v ON_ERROR_STOP=1 -AtF '|' -c "
+              SELECT 'TBL', n.nspname, c.relname, c.relowner::regrole::text, COALESCE(c.relacl::text, '<default>')
+              FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+              WHERE c.relkind = 'r' AND n.nspname IN ('meta','app_security','core','sync_ops','backup_ops')
+              UNION ALL
+              SELECT 'FN', n.nspname, p.oid::regprocedure::text, p.proowner::regrole::text, COALESCE(p.proacl::text, '<default>') || '|' || COALESCE(array_to_string(p.proconfig, ','), '')
+              FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+              WHERE n.nspname IN ('meta','app_security','core','sync_ops','backup_ops')
+              UNION ALL
+              SELECT 'EXT', n.nspname, p.oid::regprocedure::text, p.proowner::regrole::text, COALESCE(p.proacl::text, '<default>')
+              FROM pg_depend d JOIN pg_extension e ON e.oid = d.refobjid JOIN pg_proc p ON p.oid = d.objid JOIN pg_namespace n ON n.oid = p.pronamespace
+              WHERE d.deptype = 'e' AND e.extname IN ('sslinfo','pgcrypto')
+              UNION ALL
+              SELECT 'SCH', n.nspname, n.nspname, n.nspowner::regrole::text, COALESCE(n.nspacl::text, '<default>')
+              FROM pg_namespace n WHERE n.nspname IN ('meta','app_security','core','sync_ops','backup_ops')
+              UNION ALL
+              SELECT 'POL', schemaname, tablename || '.' || policyname, cmd, COALESCE(roles::text,'') || '|' || COALESCE(qual,'') || '|' || COALESCE(with_check,'')
+              FROM pg_policies WHERE schemaname IN ('meta','app_security','core','sync_ops','backup_ops')
+              ORDER BY 1,2,3,4,5;
+            "
+          }
+          docker exec -i ah-local-core-pg17 psql -U postgres -d local_core_db -v ON_ERROR_STOP=1 \
+            < db/local_core/03_post_v0011_hardening.sql
+          cat_snap_local > "$MTLS_DIR/local-hardening-run1.txt"
+          docker exec -i ah-local-core-pg17 psql -U postgres -d local_core_db -v ON_ERROR_STOP=1 \
+            < db/local_core/03_post_v0011_hardening.sql
+          cat_snap_local > "$MTLS_DIR/local-hardening-run2.txt"
+          diff -u "$MTLS_DIR/local-hardening-run1.txt" "$MTLS_DIR/local-hardening-run2.txt"
+          echo "LOCALCORE_HARDENING_IDEMPOTENCY=PASS (lines=$(wc -l < "$MTLS_DIR/local-hardening-run1.txt"))"
+
           # Bootstrap CloudEdge
           docker exec -i ah-cloud-edge-pg17 psql -U postgres -d cloud_edge_db -v ON_ERROR_STOP=1 \
             -v pw_edge_schema_migrator="$AH_PG_PW_EDGE_SCHEMA_MIGRATOR" \
@@ -542,6 +574,47 @@ jobs:
 
           docker exec -i ah-cloud-edge-pg17 psql -U postgres -d cloud_edge_db -v ON_ERROR_STOP=1 \
             < db/cloud_edge/bootstrap/02_edge_post_migration_hardening.sql
+
+          # Apply Post-E0005 Hardening TWICE and assert 100% catalog idempotency (RLS-CAT-03 & ACLs)
+          cat_snap_edge() {
+            docker exec ah-cloud-edge-pg17 psql -U postgres -d cloud_edge_db -v ON_ERROR_STOP=1 -AtF '|' -c "
+              SELECT 'TBL', n.nspname, c.relname, c.relowner::regrole::text, COALESCE(c.relacl::text, '<default>')
+              FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+              WHERE c.relkind = 'r' AND n.nspname IN ('edge_meta','edge_security','edge_identity','edge_projection','edge_staging')
+              UNION ALL
+              SELECT 'FN', n.nspname, p.oid::regprocedure::text, p.proowner::regrole::text, COALESCE(p.proacl::text, '<default>') || '|' || COALESCE(array_to_string(p.proconfig, ','), '')
+              FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+              WHERE n.nspname IN ('edge_meta','edge_security','edge_identity','edge_projection','edge_staging')
+              UNION ALL
+              SELECT 'EXT', n.nspname, p.oid::regprocedure::text, p.proowner::regrole::text, COALESCE(p.proacl::text, '<default>')
+              FROM pg_depend d JOIN pg_extension e ON e.oid = d.refobjid JOIN pg_proc p ON p.oid = d.objid JOIN pg_namespace n ON n.oid = p.pronamespace
+              WHERE d.deptype = 'e' AND e.extname IN ('sslinfo','pgcrypto')
+              UNION ALL
+              SELECT 'SCH', n.nspname, n.nspname, n.nspowner::regrole::text, COALESCE(n.nspacl::text, '<default>')
+              FROM pg_namespace n WHERE n.nspname IN ('edge_meta','edge_security','edge_identity','edge_projection','edge_staging')
+              UNION ALL
+              SELECT 'POL', schemaname, tablename || '.' || policyname, cmd, COALESCE(roles::text,'') || '|' || COALESCE(qual,'') || '|' || COALESCE(with_check,'')
+              FROM pg_policies WHERE schemaname IN ('edge_meta','edge_security','edge_identity','edge_projection','edge_staging')
+              ORDER BY 1,2,3,4,5;
+            "
+          }
+          docker exec -i ah-cloud-edge-pg17 psql -U postgres -d cloud_edge_db -v ON_ERROR_STOP=1 \
+            < db/cloud_edge/03_edge_post_e0005_hardening.sql
+          cat_snap_edge > "$MTLS_DIR/edge-hardening-run1.txt"
+          docker exec -i ah-cloud-edge-pg17 psql -U postgres -d cloud_edge_db -v ON_ERROR_STOP=1 \
+            < db/cloud_edge/03_edge_post_e0005_hardening.sql
+          cat_snap_edge > "$MTLS_DIR/edge-hardening-run2.txt"
+          diff -u "$MTLS_DIR/edge-hardening-run1.txt" "$MTLS_DIR/edge-hardening-run2.txt"
+          echo "CLOUDEDGE_HARDENING_IDEMPOTENCY=PASS (lines=$(wc -l < "$MTLS_DIR/edge-hardening-run1.txt"))"
+
+          {
+            echo "LOCALCORE_HARDENING_IDEMPOTENCY=PASS lines=$(wc -l < "$MTLS_DIR/local-hardening-run1.txt")"
+            echo "CLOUDEDGE_HARDENING_IDEMPOTENCY=PASS lines=$(wc -l < "$MTLS_DIR/edge-hardening-run1.txt")"
+            echo "LOCALCORE_RUN1_SHA256=$(sha256sum "$MTLS_DIR/local-hardening-run1.txt" | awk '{print $1}')"
+            echo "LOCALCORE_RUN2_SHA256=$(sha256sum "$MTLS_DIR/local-hardening-run2.txt" | awk '{print $1}')"
+            echo "CLOUDEDGE_RUN1_SHA256=$(sha256sum "$MTLS_DIR/edge-hardening-run1.txt" | awk '{print $1}')"
+            echo "CLOUDEDGE_RUN2_SHA256=$(sha256sum "$MTLS_DIR/edge-hardening-run2.txt" | awk '{print $1}')"
+          } > "$MTLS_DIR/hardening-idempotency-report.txt"
 
           echo "=== ADR-DB-001 sslinfo Verification ==="
           docker exec ah-local-core-pg17 psql -U postgres -d local_core_db -v ON_ERROR_STOP=1 -c \
@@ -578,7 +651,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: wp4-3-postgres17-security-results
-          path: "**/TestResults/postgres17-security-gate.trx"
+          path: |
+            **/TestResults/postgres17-security-gate.trx
+            ${{ runner.temp }}/ah-mtls/hardening-idempotency-report.txt
 
       - name: Dump PG17 container logs on failure
         if: failure()
@@ -709,6 +784,8 @@ jobs:
 
           docker exec -i ah-b04-primary psql -U postgres -d cloud_edge_db -v ON_ERROR_STOP=1 \
             < db/cloud_edge/bootstrap/02_edge_post_migration_hardening.sql
+          docker exec -i ah-b04-primary psql -U postgres -d cloud_edge_db -v ON_ERROR_STOP=1 \
+            < db/cloud_edge/03_edge_post_e0005_hardening.sql
 
           # Configure peer/trust local socket for edge_backup_db (test keeps scram on TCP)
           docker exec ah-b04-primary sh -c "
@@ -851,3 +928,252 @@ jobs:
         with:
           name: wp4-3-b04-pitr-sandbox-evidence
           path: "${{ runner.temp }}/ah-b04/b04-pitr-report.txt"
+
+  postgres17-pitr-sandbox-localcore-06e2:
+    name: SQL-DRIFT-06E2 Independent LocalCore PITR Sandbox (PG 17.12 + pgBackRest)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run independent pgBackRest PITR Sandbox on local_core_db (90 tables)
+        shell: bash
+        run: |
+          set -euo pipefail
+          WORK="$RUNNER_TEMP/ah-lc-06e2"
+          mkdir -p "$WORK"
+          REPORT="$WORK/localcore-06e2-pitr-report.txt"
+          exec > >(tee -a "$REPORT") 2>&1
+
+          echo "=== SQL-DRIFT-06E2 LOCALCORE PITR SANDBOX START ==="
+          echo "UTC_TIME=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+
+          cat > "$WORK/Dockerfile" << 'EOF'
+          FROM postgres:17
+          RUN apt-get update && apt-get install -y --no-install-recommends pgbackrest openssl && rm -rf /var/lib/apt/lists/*
+          EOF
+
+          docker build -t ah-pg17-lc06e2:local "$WORK"
+          echo "=== Installed Versions ==="
+          docker run --rm ah-pg17-lc06e2:local postgres --version
+          docker run --rm ah-pg17-lc06e2:local pgbackrest version
+
+          SU_PW="$(openssl rand -hex 20)"
+          MIG_PW="$(openssl rand -hex 20)"
+          RT_PW="$(openssl rand -hex 20)"
+          SYNC_PW="$(openssl rand -hex 20)"
+          BKP_PW="$(openssl rand -hex 20)"
+          REPO_CIPHER_PW="$(openssl rand -hex 32)"
+          echo "::add-mask::$SU_PW"
+          echo "::add-mask::$MIG_PW"
+          echo "::add-mask::$RT_PW"
+          echo "::add-mask::$SYNC_PW"
+          echo "::add-mask::$BKP_PW"
+          echo "::add-mask::$REPO_CIPHER_PW"
+
+          mkdir -p "$WORK/repo" "$WORK/conf"
+
+          cat > "$WORK/conf/pgbackrest.conf" << EOF
+          [global]
+          repo1-path=/var/lib/pgbackrest
+          repo1-cipher-type=aes-256-cbc
+          repo1-cipher-pass=${REPO_CIPHER_PW}
+          repo1-retention-full=2
+          log-level-console=info
+          start-fast=y
+
+          [local_core]
+          pg1-path=/var/lib/postgresql/data
+          pg1-port=5432
+          pg1-socket-path=/var/run/postgresql
+          pg1-database=local_core_db
+          pg1-user=backup_db
+          EOF
+
+          docker run -d --name ah-lc06e2-primary \
+            -e POSTGRES_DB=local_core_db \
+            -e POSTGRES_PASSWORD="$SU_PW" \
+            -e PGPASSWORD="$BKP_PW" \
+            -v "$WORK/conf/pgbackrest.conf:/etc/pgbackrest/pgbackrest.conf:ro" \
+            -v "$WORK/repo:/var/lib/pgbackrest" \
+            ah-pg17-lc06e2:local \
+            -c archive_mode=on \
+            -c "archive_command=pgbackrest --stanza=local_core archive-push %p" \
+            -c wal_level=replica \
+            -c max_wal_senders=5 \
+            -c password_encryption=scram-sha-256
+
+          consec=0
+          for i in $(seq 1 40); do
+            if docker exec -e PGPASSWORD="$SU_PW" ah-lc06e2-primary psql -h 127.0.0.1 -U postgres -d local_core_db -tAc "SELECT 1;" >/dev/null 2>&1; then
+              consec=$((consec + 1))
+              [ "$consec" -ge 2 ] && break
+            else
+              consec=0
+            fi
+            sleep 1
+          done
+          [ "$consec" -ge 2 ]
+
+          docker exec ah-lc06e2-primary sh -c "
+            chown -R postgres:postgres /var/lib/pgbackrest && chmod 750 /var/lib/pgbackrest
+            chmod 640 /etc/pgbackrest/pgbackrest.conf && chown postgres:postgres /etc/pgbackrest/pgbackrest.conf
+          "
+
+          # Bootstrap & run V0001..V0011 + 02_post_migration_hardening + 03_post_v0011_hardening
+          docker exec -i ah-lc06e2-primary psql -U postgres -d local_core_db -v ON_ERROR_STOP=1 \
+            -v pw_schema_migrator="$MIG_PW" \
+            -v pw_app_runtime="$RT_PW" \
+            -v pw_sync_agent_db="$SYNC_PW" \
+            -v pw_backup_db="$BKP_PW" \
+            < db/local_core/bootstrap/00_roles_and_schemas.sql
+
+          for f in db/local_core/migrations/V*.sql; do
+            fname="$(basename "$f")"
+            ver="${fname%%__*}"
+            sha="$(sha256sum "$f" | awk '{print $1}')"
+            {
+              echo "SELECT set_config('app.migration_mode', 'ON', true);"
+              cat "$f"
+              echo "INSERT INTO meta.__schema_migrations(version, file_name, sha256) VALUES ('$ver', '$fname', '$sha');"
+            } | docker exec -i -e PGPASSWORD="$MIG_PW" ah-lc06e2-primary \
+              psql -h 127.0.0.1 -U schema_migrator -d local_core_db --single-transaction -v ON_ERROR_STOP=1
+          done
+
+          docker exec -i ah-lc06e2-primary psql -U postgres -d local_core_db -v ON_ERROR_STOP=1 \
+            < db/local_core/bootstrap/02_post_migration_hardening.sql
+          docker exec -i ah-lc06e2-primary psql -U postgres -d local_core_db -v ON_ERROR_STOP=1 \
+            < db/local_core/03_post_v0011_hardening.sql
+
+          docker exec ah-lc06e2-primary sh -c "
+            sed -i '1i local local_core_db backup_db trust' /var/lib/postgresql/data/pg_hba.conf
+            sed -i '1i local all postgres trust' /var/lib/postgresql/data/pg_hba.conf
+          "
+          docker exec ah-lc06e2-primary psql -U postgres -d local_core_db -c "SELECT pg_reload_conf();"
+
+          # First attempt pgBackRest with strictly official 00_roles_and_schemas.sql backup_db grants (ZERO speculative extra grants)
+          echo "=== Attempt stanza-create with official baseline backup_db grants ==="
+          EXTRA_GRANTS_NEEDED="NONE"
+          if ! docker exec -u postgres ah-lc06e2-primary pgbackrest --stanza=local_core stanza-create; then
+            echo "OFFICIAL_STANZA_CREATE=FAILED (logging empirical privilege gap)"
+            EXTRA_GRANTS_NEEDED="pg_read_all_settings,pg_current_wal_lsn,pg_control_checkpoint"
+            docker exec ah-lc06e2-primary psql -U postgres -d local_core_db -v ON_ERROR_STOP=1 -c "
+              GRANT pg_read_all_settings TO backup_db WITH INHERIT TRUE, SET FALSE, ADMIN FALSE;
+              GRANT EXECUTE ON FUNCTION pg_catalog.pg_current_wal_lsn() TO backup_db;
+              GRANT EXECUTE ON FUNCTION pg_catalog.pg_control_checkpoint() TO backup_db;
+            "
+            docker exec -u postgres ah-lc06e2-primary pgbackrest --stanza=local_core stanza-create
+          fi
+          echo "EXTRA_GRANTS_EMPIRICALLY_REQUIRED=${EXTRA_GRANTS_NEEDED}"
+          echo "STANZA_CREATE=OK"
+
+          docker exec -u postgres ah-lc06e2-primary pgbackrest --stanza=local_core check
+          echo "STANZA_CHECK=OK"
+
+          docker exec -u postgres ah-lc06e2-primary pgbackrest --stanza=local_core backup --type=full
+          echo "FULL_BASE_BACKUP=OK"
+
+          # Verify 90/90 tables return 42501 permission denied for backup_db (dynamic catalog sweep!)
+          echo "=== VERIFY 42501 ON ALL 90 TABLES FOR backup_db ==="
+          ALL_TABLES="$(docker exec ah-lc06e2-primary psql -U postgres -d local_core_db -tAc "
+            SELECT schemaname || '.' || tablename FROM pg_tables
+            WHERE schemaname IN ('meta','app_security','core','sync_ops','backup_ops')
+            ORDER BY schemaname, tablename;
+          ")"
+          TOTAL_TABLES="$(echo "$ALL_TABLES" | grep -c '.')"
+          echo "LOCALCORE_TABLE_COUNT=${TOTAL_TABLES}"
+          [ "$TOTAL_TABLES" -eq 90 ]
+          DENIED_COUNT=0
+          for tbl in $ALL_TABLES; do
+            err="$(docker exec -e PGPASSWORD="$BKP_PW" ah-lc06e2-primary psql -h 127.0.0.1 -U backup_db -d local_core_db -v ON_ERROR_STOP=1 -c "SELECT count(*) FROM ${tbl};" 2>&1 || true)"
+            if echo "$err" | grep -q "permission denied"; then
+              DENIED_COUNT=$((DENIED_COUNT + 1))
+            else
+              echo "ERROR: backup_db NOT denied on $tbl: $err"
+              exit 1
+            fi
+          done
+          echo "LOCALCORE_DENIED_42501_COUNT=${DENIED_COUNT}/${TOTAL_TABLES}"
+          [ "$DENIED_COUNT" -eq 90 ]
+
+          # Seed Pre-PITR data & create Restore Point
+          echo "=== SEED PRE-PITR DATA & RESTORE POINT ah_local_06e2_target ==="
+          docker exec ah-lc06e2-primary psql -U postgres -d local_core_db -v ON_ERROR_STOP=1 -c "
+            INSERT INTO core.currencies(iso_code, title_fa, decimal_places, is_active) VALUES ('IRR', 'ریال ایران', 0, true);
+            INSERT INTO core.workspaces(id, name, status, active_primary_node_id, active_primary_epoch)
+            VALUES ('11111111-1111-1111-1111-111111111111', 'PRE_PITR_WORKSPACE', 'ACTIVE', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 1);
+          "
+          RP_LSN="$(docker exec -e PGPASSWORD="$BKP_PW" ah-lc06e2-primary psql -h 127.0.0.1 -U backup_db -d local_core_db -tAc "SELECT pg_create_restore_point('ah_local_06e2_target');")"
+          RP_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          echo "RESTORE_POINT=ah_local_06e2_target | LSN=$RP_LSN | UTC=$RP_TIME"
+
+          # Insert Post-PITR Canary row & switch WAL
+          docker exec ah-lc06e2-primary psql -U postgres -d local_core_db -v ON_ERROR_STOP=1 -c "
+            INSERT INTO core.workspaces(id, name, status, active_primary_node_id, active_primary_epoch)
+            VALUES ('99999999-9999-9999-9999-999999999999', 'POST_PITR_CANARY_WORKSPACE', 'ACTIVE', NULL, 0);
+          "
+          docker exec -e PGPASSWORD="$BKP_PW" ah-lc06e2-primary psql -h 127.0.0.1 -U backup_db -d local_core_db -tAc "SELECT pg_switch_wal();"
+          sleep 2
+          echo "=== pg_stat_archiver ==="
+          docker exec -e PGPASSWORD="$BKP_PW" ah-lc06e2-primary psql -h 127.0.0.1 -U backup_db -d local_core_db -c "SELECT archived_count, last_archived_wal, failed_count FROM pg_stat_archiver;"
+
+          echo "=== pgBackRest backup info ==="
+          docker exec -u postgres ah-lc06e2-primary pgbackrest --stanza=local_core info
+
+          # Isolated PITR Restore into second container
+          echo "=== RESTORING TO ISOLATED SANDBOX ah-lc06e2-pitr ==="
+          T0="$(date +%s)"
+          mkdir -p "$WORK/pitr-data"
+          sudo chown 999:999 "$WORK/pitr-data"
+          sudo chmod 700 "$WORK/pitr-data"
+          sudo chown -R 999:999 "$WORK/repo"
+          docker run --rm --user postgres \
+            -v "$WORK/conf/pgbackrest.conf:/etc/pgbackrest/pgbackrest.conf:ro" \
+            -v "$WORK/repo:/var/lib/pgbackrest:ro" \
+            -v "$WORK/pitr-data:/var/lib/postgresql/data" \
+            ah-pg17-lc06e2:local \
+            pgbackrest --stanza=local_core --delta --type=name --target=ah_local_06e2_target --target-action=promote restore
+
+          docker run -d --name ah-lc06e2-pitr \
+            -v "$WORK/conf/pgbackrest.conf:/etc/pgbackrest/pgbackrest.conf:ro" \
+            -v "$WORK/repo:/var/lib/pgbackrest:ro" \
+            -v "$WORK/pitr-data:/var/lib/postgresql/data" \
+            ah-pg17-lc06e2:local \
+            -c archive_mode=off -c listen_addresses=127.0.0.1
+
+          pitr_ok=0
+          for i in $(seq 1 40); do
+            if docker exec ah-lc06e2-pitr psql -U postgres -d local_core_db -tAc "SELECT pg_is_in_recovery();" 2>/dev/null | grep -q "^f$"; then
+              pitr_ok=1
+              break
+            fi
+            sleep 1
+          done
+          [ "$pitr_ok" -eq 1 ]
+          T1="$(date +%s)"
+          RTO_SECS="$((T1 - T0))"
+          echo "RTO_SECONDS=$RTO_SECS"
+
+          TBL_CNT="$(docker exec ah-lc06e2-pitr psql -U postgres -d local_core_db -tAc "SELECT count(*) FROM pg_tables WHERE schemaname IN ('meta','app_security','core','sync_ops','backup_ops');")"
+          RLS_CNT="$(docker exec ah-lc06e2-pitr psql -U postgres -d local_core_db -tAc "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE c.relkind='r' AND n.nspname IN ('meta','app_security','core','sync_ops','backup_ops') AND c.relrowsecurity AND c.relforcerowsecurity;")"
+          PRE_CNT="$(docker exec ah-lc06e2-pitr psql -U postgres -d local_core_db -tAc "SELECT count(*) FROM core.workspaces WHERE id='11111111-1111-1111-1111-111111111111';")"
+          POST_CNT="$(docker exec ah-lc06e2-pitr psql -U postgres -d local_core_db -tAc "SELECT count(*) FROM core.workspaces WHERE id='99999999-9999-9999-9999-999999999999';")"
+
+          echo "RECOVERED_TABLES=${TBL_CNT}"
+          echo "RECOVERED_FORCE_RLS=${RLS_CNT}"
+          echo "RECOVERED_PRE_PITR_ROWS=${PRE_CNT}"
+          echo "RECOVERED_POST_PITR_CANARY_ROWS=${POST_CNT}"
+
+          [ "$TBL_CNT" -eq 90 ]
+          [ "$RLS_CNT" -eq 89 ]
+          [ "$PRE_CNT" -eq 1 ]
+          [ "$POST_CNT" -eq 0 ]
+          echo "=== SQL-DRIFT-06E2 LOCALCORE PITR SANDBOX PASSED ==="
+
+      - name: Upload LocalCore 06E2 PITR Sandbox Evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wp4-3-localcore-06e2-pitr-sandbox-evidence
+          path: "${{ runner.temp }}/ah-lc-06e2/localcore-06e2-pitr-report.txt"

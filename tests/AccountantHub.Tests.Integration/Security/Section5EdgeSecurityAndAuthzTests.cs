@@ -55,17 +55,30 @@ public sealed class Section5EdgeSecurityAndAuthzTests(Pg17TestFixture fx)
     [Fact]
     public async Task EDGE_SEC_03_E1_system_role_immutable()
     {
-        await using NpgsqlConnection rt = await fx.OpenEdgeAsync("edge_portal_runtime", fx.EdgePortalRuntimePw);
-        await using NpgsqlTransaction tx = await rt.BeginTransactionAsync();
-        await fx.ActivateEdgePortalContextAsync(rt, tx, Pg17TestFixture.WsA, Pg17TestFixture.EdgeCredA1, Pg17TestFixture.CompA1, Pg17TestFixture.EdgeSessionA1);
-        PostgresException ex = await Assert.ThrowsAsync<PostgresException>(async () =>
+        // EDGE-DRIFT-01: edge_portal_runtime denied DELETE on E1 at ACL layer (42501)
+        await using (NpgsqlConnection rt = await fx.OpenEdgeAsync("edge_portal_runtime", fx.EdgePortalRuntimePw))
         {
-            await using NpgsqlCommand del = new("DELETE FROM edge_identity.portal_roles WHERE id = @id", rt, tx);
-            del.Parameters.AddWithValue("id", Pg17TestFixture.EdgeRoleSystem);
-            await del.ExecuteNonQueryAsync();
-        });
-        Assert.Equal("42501", ex.SqlState);
-        Assert.Contains("AH_SYSTEM_ROLE_IMMUTABLE", ex.MessageText, StringComparison.Ordinal);
+            PostgresException aclEx = await Assert.ThrowsAsync<PostgresException>(async () =>
+            {
+                await using NpgsqlCommand del = new("DELETE FROM edge_identity.portal_roles WHERE id = @id", rt);
+                del.Parameters.AddWithValue("id", Pg17TestFixture.EdgeRoleSystem);
+                await del.ExecuteNonQueryAsync();
+            });
+            Assert.Equal("42501", aclEx.SqlState);
+        }
+
+        // Trigger layer: even superuser hits AH_SYSTEM_ROLE_IMMUTABLE (42501)
+        await using (NpgsqlConnection su = await fx.OpenEdgeSuperuserAsync())
+        {
+            PostgresException ex = await Assert.ThrowsAsync<PostgresException>(async () =>
+            {
+                await using NpgsqlCommand del = new("DELETE FROM edge_identity.portal_roles WHERE id = @id", su);
+                del.Parameters.AddWithValue("id", Pg17TestFixture.EdgeRoleSystem);
+                await del.ExecuteNonQueryAsync();
+            });
+            Assert.Equal("42501", ex.SqlState);
+            Assert.Contains("AH_SYSTEM_ROLE_IMMUTABLE", ex.MessageText, StringComparison.Ordinal);
+        }
     }
 
     [Fact]
@@ -727,7 +740,7 @@ public sealed class Section5EdgeSecurityAndAuthzTests(Pg17TestFixture fx)
             SELECT count(*) FROM pg_proc p
             JOIN pg_namespace n ON n.oid = p.pronamespace
             CROSS JOIN LATERAL pg_catalog.aclexplode(COALESCE(p.proacl, acldefault('f', p.proowner))) a
-            WHERE n.nspname IN ('edge_security', 'edge_identity', 'edge_projection', 'edge_staging')
+            WHERE n.nspname IN ('edge_meta', 'edge_security', 'edge_identity', 'edge_projection', 'edge_staging')
               AND a.grantee = 0;
             """, su))
         {

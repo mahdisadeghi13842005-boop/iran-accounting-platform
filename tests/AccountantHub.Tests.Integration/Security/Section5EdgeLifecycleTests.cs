@@ -11,17 +11,30 @@ public sealed class Section5EdgeLifecycleTests(Pg17TestFixture fx)
     [Fact]
     public async Task EDGE_LIFE_01_E7_delete_blocked_before_receipt_and_retention()
     {
-        await using NpgsqlConnection rt = await fx.OpenEdgeAsync("edge_portal_runtime", fx.EdgePortalRuntimePw);
-        await using NpgsqlTransaction tx = await rt.BeginTransactionAsync();
-        await fx.ActivateEdgePortalContextAsync(rt, tx, Pg17TestFixture.WsA, Pg17TestFixture.EdgeCredA1, Pg17TestFixture.CompA1, Pg17TestFixture.EdgeSessionA1);
-        PostgresException ex = await Assert.ThrowsAsync<PostgresException>(async () =>
+        // EDGE-DRIFT-01: edge_portal_runtime denied DELETE on E7 at ACL layer (42501)
+        await using (NpgsqlConnection rt = await fx.OpenEdgeAsync("edge_portal_runtime", fx.EdgePortalRuntimePw))
         {
-            await using NpgsqlCommand del = new("DELETE FROM edge_staging.portal_upload_buffers WHERE id = @id", rt, tx);
-            del.Parameters.AddWithValue("id", Pg17TestFixture.EdgeUploadA1);
-            await del.ExecuteNonQueryAsync();
-        });
-        Assert.Equal("42501", ex.SqlState);
-        Assert.Contains("AH_E7_DELETE_BLOCKED", ex.MessageText, StringComparison.Ordinal);
+            PostgresException aclEx = await Assert.ThrowsAsync<PostgresException>(async () =>
+            {
+                await using NpgsqlCommand del = new("DELETE FROM edge_staging.portal_upload_buffers WHERE id = @id", rt);
+                del.Parameters.AddWithValue("id", Pg17TestFixture.EdgeUploadA1);
+                await del.ExecuteNonQueryAsync();
+            });
+            Assert.Equal("42501", aclEx.SqlState);
+        }
+
+        // Trigger layer: even superuser reaching real row hits AH_E7_DELETE_BLOCKED (42501)
+        await using (NpgsqlConnection su = await fx.OpenEdgeSuperuserAsync())
+        {
+            PostgresException ex = await Assert.ThrowsAsync<PostgresException>(async () =>
+            {
+                await using NpgsqlCommand del = new("DELETE FROM edge_staging.portal_upload_buffers WHERE id = @id", su);
+                del.Parameters.AddWithValue("id", Pg17TestFixture.EdgeUploadA1);
+                await del.ExecuteNonQueryAsync();
+            });
+            Assert.Equal("42501", ex.SqlState);
+            Assert.Contains("AH_E7_DELETE_BLOCKED", ex.MessageText, StringComparison.Ordinal);
+        }
     }
 
     [Fact]

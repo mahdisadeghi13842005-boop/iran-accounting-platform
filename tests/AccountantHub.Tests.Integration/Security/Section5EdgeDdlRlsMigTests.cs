@@ -161,11 +161,12 @@ public sealed class Section5EdgeDdlRlsMigTests(Pg17TestFixture fx)
     {
         await using NpgsqlConnection su = await fx.OpenEdgeSuperuserAsync();
 
+        // EDGE-DRIFT-06B Option 1: partial unique index WHERE source_report_run_id IS NOT NULL AND is_active = true
         await using (NpgsqlCommand idx = new("""
             SELECT count(*) FROM pg_indexes
             WHERE schemaname = 'edge_projection'
               AND tablename = 'read_only_projection_snapshots'
-              AND indexname = 'uq_e6_source_report_run';
+              AND indexname = 'uq_e6_source_report_run_active';
             """, su))
         {
             Assert.Equal(1L, Convert.ToInt64(await idx.ExecuteScalarAsync(), CultureInfo.InvariantCulture));
@@ -270,12 +271,26 @@ public sealed class Section5EdgeDdlRlsMigTests(Pg17TestFixture fx)
     public async Task EDGE_RLS_02_Portal_runtime_fail_closed_without_context_zero_rows()
     {
         await using NpgsqlConnection rt = await fx.OpenEdgeAsync("edge_portal_runtime", fx.EdgePortalRuntimePw);
+        // EDGE-DRIFT-01A..E: E1, E3, E4, E5 strictly denied 42501 directly to edge_portal_runtime
         foreach (string tbl in new[]
         {
             "edge_identity.edge_sync_epoch_state",
             "edge_identity.portal_roles",
             "edge_identity.portal_sessions",
-            "edge_identity.edge_authorization_snapshots",
+            "edge_identity.edge_authorization_snapshots"
+        })
+        {
+            PostgresException ex = await Assert.ThrowsAsync<PostgresException>(async () =>
+            {
+                await using NpgsqlCommand q = new($"SELECT count(*) FROM {tbl}", rt);
+                await q.ExecuteScalarAsync();
+            });
+            Assert.Equal("42501", ex.SqlState);
+        }
+
+        // E6, E7 fail-closed (0 rows without portal context)
+        foreach (string tbl in new[]
+        {
             "edge_projection.read_only_projection_snapshots",
             "edge_staging.portal_upload_buffers"
         })
@@ -711,12 +726,12 @@ public sealed class Section5EdgeDdlRlsMigTests(Pg17TestFixture fx)
     }
 
     [Fact]
-    public async Task EDGE_MIG_01_E0001_to_E0004_zero_tx_control_and_zero_drift()
+    public async Task EDGE_MIG_01_E0001_to_E0005_zero_tx_control_and_zero_drift()
     {
         string dir = Path.Combine(fx.RepoRoot, "db", "cloud_edge", "migrations");
         string[] files = Directory.GetFiles(dir, "E*.sql").OrderBy(f => f, StringComparer.Ordinal).ToArray();
-        Assert.Equal(4, files.Length);
-        for (int i = 1; i <= 4; i++)
+        Assert.Equal(5, files.Length);
+        for (int i = 1; i <= 5; i++)
         {
             Assert.StartsWith($"E{i:0000}__", Path.GetFileName(files[i - 1]), StringComparison.Ordinal);
         }

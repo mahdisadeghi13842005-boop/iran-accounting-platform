@@ -301,27 +301,40 @@ public sealed class SyncAndIsolationTests(Pg17TestFixture fx)
     [Fact]
     public async Task S_08a_Concurrent_sync_and_governance_no_40P01_deadlock()
     {
-        string serialA1 = fx.GetCertSerialHex("node-a1");
         Guid eventId = Guid.NewGuid();
-
-        await using NpgsqlDataSource ds = fx.BuildMtlsDataSource(true, "sync_agent_db", fx.SyncAgentPw, "node-a1");
 
         Task tSync = Task.Run(async () =>
         {
             for (int i = 0; i < 4; i++)
             {
-                await using NpgsqlConnection c = await ds.OpenConnectionAsync();
-                await using NpgsqlTransaction tx = await c.BeginTransactionAsync();
-                long ep = await fx.ActivateSyncAgentContextAsync(
-                    c, tx, Pg17TestFixture.WsA, Pg17TestFixture.NodeA1, serialA1, Pg17TestFixture.NodeA1Secret, $"s08a-{i}-{Guid.NewGuid():N}");
+                await using NpgsqlConnection rt = await fx.OpenLocalAsync("app_runtime", fx.AppRuntimePw);
+                await using NpgsqlTransaction tx = await rt.BeginTransactionAsync();
+                DateTimeOffset iat = await fx.GetServerClockAsync(rt, tx);
+                string nonce = $"s08a-{i}-{Guid.NewGuid():N}";
+                byte[] msg = CanonicalSignerV1.Build("SYS_JOB_PROOF",
+                    CanonicalSignerV1.FieldText("SYNC_OUTBOX_DISPATCH"),
+                    CanonicalSignerV1.FieldUuid(Pg17TestFixture.WsA),
+                    CanonicalSignerV1.FieldUuid(null),
+                    CanonicalSignerV1.FieldText("job-sync_outbox_dispatch-v1"),
+                    CanonicalSignerV1.FieldText(nonce),
+                    CanonicalSignerV1.FieldTimestampUtc(iat),
+                    CanonicalSignerV1.FieldInt64(60));
+                byte[] mac = CanonicalSignerV1.ComputeHmacSha256(msg, Pg17TestFixture.JobKeyFor("SYNC_OUTBOX_DISPATCH"));
+                await using (NpgsqlCommand s = new("SELECT app_security.set_system_job_tx_context('SYNC_OUTBOX_DISPATCH', @ws, NULL, 'job-sync_outbox_dispatch-v1', @n, @iat, 60, @mac)", rt, tx))
+                {
+                    s.Parameters.AddWithValue("ws", Pg17TestFixture.WsA);
+                    s.Parameters.AddWithValue("n", nonce);
+                    s.Parameters.AddWithValue("iat", iat);
+                    s.Parameters.AddWithValue("mac", mac);
+                    await s.ExecuteNonQueryAsync();
+                }
                 await using NpgsqlCommand ins = new("""
                     INSERT INTO sync_ops.sync_outbox_events(id, workspace_id, origin_node_id, primary_epoch, event_type, payload_json)
-                    VALUES (@id, @ws, @nid, @ep, 'CONCURRENT_TEST', '{}');
-                    """, c, tx);
+                    VALUES (@id, @ws, @nid, 1, 'CONCURRENT_TEST', '{}');
+                    """, rt, tx);
                 ins.Parameters.AddWithValue("id", i == 0 ? eventId : Guid.NewGuid());
                 ins.Parameters.AddWithValue("ws", Pg17TestFixture.WsA);
                 ins.Parameters.AddWithValue("nid", Pg17TestFixture.NodeA1);
-                ins.Parameters.AddWithValue("ep", ep);
                 await ins.ExecuteNonQueryAsync();
                 await tx.CommitAsync();
             }

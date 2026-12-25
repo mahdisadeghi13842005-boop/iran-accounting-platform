@@ -10,6 +10,9 @@ public static partial class SqlFirstMigrationRunner
     private const long LocalCoreMigrationLockKey = 43009001L;
     private const long CloudEdgeMigrationLockKey = 43009002L;
 
+    public const string LocalCoreMigratorRole = "schema_migrator";
+    public const string CloudEdgeMigratorRole = "edge_schema_migrator";
+
     [GeneratedRegex(@"^\s*(BEGIN|COMMIT|ROLLBACK|START\s+TRANSACTION)\b", RegexOptions.IgnoreCase | RegexOptions.Multiline | RegexOptions.CultureInvariant)]
     private static partial Regex TopLevelTxControlRegex();
 
@@ -20,8 +23,35 @@ public static partial class SqlFirstMigrationRunner
     }
 
     /// <summary>
-    /// Strips SQL comments and dollar-quoted function bodies before checking for forbidden top-level
-    /// transaction control statements (BEGIN, COMMIT, ROLLBACK, START TRANSACTION).
+    /// Enforces that both session_user and current_user match the sole permitted migrator role.
+    /// Rejects postgres superuser and SET ROLE impersonation prior to any DDL execution.
+    /// </summary>
+    public static async Task AssertMigratorSessionIdentityAsync(
+        NpgsqlConnection conn,
+        string expectedRole,
+        NpgsqlTransaction? tx = null)
+    {
+        await using NpgsqlCommand idCmd = new("SELECT pg_catalog.session_user::text, pg_catalog.current_user::text", conn, tx);
+        await using NpgsqlDataReader reader = await idCmd.ExecuteReaderAsync();
+        if (!await reader.ReadAsync())
+        {
+            throw new InvalidOperationException("Failed to resolve PostgreSQL session_user/current_user.");
+        }
+
+        string sessionUser = reader.GetString(0);
+        string currentUser = reader.GetString(1);
+        if (!string.Equals(sessionUser, expectedRole, StringComparison.Ordinal) ||
+            !string.Equals(currentUser, expectedRole, StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException(
+                $"AH_MIGRATOR_IDENTITY_VIOLATION: expected session_user='{expectedRole}' and current_user='{expectedRole}', " +
+                $"got session_user='{sessionUser}' and current_user='{currentUser}'.");
+        }
+    }
+
+    /// <summary>
+    /// Strips SQL comments, single-quoted literals, and dollar-quoted function bodies before checking
+    /// for forbidden top-level transaction control statements (BEGIN, COMMIT, ROLLBACK, START TRANSACTION).
     /// </summary>
     public static void AssertNoTopLevelTransactionControl(string sqlFilePath)
     {
@@ -30,7 +60,6 @@ public static partial class SqlFirstMigrationRunner
         int i = 0;
         while (i < raw.Length)
         {
-            // Line comment --
             if (i + 1 < raw.Length && raw[i] == '-' && raw[i + 1] == '-')
             {
                 while (i < raw.Length && raw[i] != '\n')
@@ -42,7 +71,6 @@ public static partial class SqlFirstMigrationRunner
                 continue;
             }
 
-            // Block comment /* ... */
             if (i + 1 < raw.Length && raw[i] == '/' && raw[i + 1] == '*')
             {
                 i += 2;
@@ -60,7 +88,6 @@ public static partial class SqlFirstMigrationRunner
                 continue;
             }
 
-            // Dollar-quoted body $$...$$ or $tag$...$tag$
             if (raw[i] == '$')
             {
                 int tagEnd = raw.IndexOf('$', i + 1);
@@ -77,7 +104,6 @@ public static partial class SqlFirstMigrationRunner
                 }
             }
 
-            // Single-quoted string literal
             if (raw[i] == '\'')
             {
                 i++;
@@ -134,8 +160,10 @@ public static partial class SqlFirstMigrationRunner
         string connectionString,
         string migrationsDir,
         string metaTableName,
-        bool isLocalCore)
+        bool isLocalCore,
+        string? preCheckSql = null)
     {
+        string expectedMigrator = isLocalCore ? LocalCoreMigratorRole : CloudEdgeMigratorRole;
         string[] files = Directory.GetFiles(migrationsDir, "*.sql")
             .OrderBy(Path.GetFileName, StringComparer.Ordinal)
             .ToArray();
@@ -153,6 +181,15 @@ public static partial class SqlFirstMigrationRunner
         await using NpgsqlConnection conn = new(connectionString);
         await conn.OpenAsync();
 
+        if (!string.IsNullOrWhiteSpace(preCheckSql))
+        {
+            await using NpgsqlCommand preCmd = new(preCheckSql, conn);
+            await preCmd.ExecuteNonQueryAsync();
+        }
+
+        // Strict independent session_user + current_user check before acquiring lock or executing any DDL
+        await AssertMigratorSessionIdentityAsync(conn, expectedMigrator);
+
         long lockKey = isLocalCore ? LocalCoreMigrationLockKey : CloudEdgeMigrationLockKey;
         await using (NpgsqlCommand lockCmd = new("SELECT pg_advisory_lock(@k)", conn))
         {
@@ -164,6 +201,9 @@ public static partial class SqlFirstMigrationRunner
         {
             foreach (string file in files)
             {
+                // Re-verify session_user and current_user independently before each migration file
+                await AssertMigratorSessionIdentityAsync(conn, expectedMigrator);
+
                 string fileName = Path.GetFileName(file);
                 string version = fileName.Split("__", 2, StringSplitOptions.None)[0];
                 string expectedHash = ComputeSha256Hex(file);
@@ -174,6 +214,8 @@ public static partial class SqlFirstMigrationRunner
                 if (existing is null)
                 {
                     await using NpgsqlTransaction tx = await conn.BeginTransactionAsync();
+                    await AssertMigratorSessionIdentityAsync(conn, expectedMigrator, tx);
+
                     await using (NpgsqlCommand modeCmd = new("SELECT set_config('app.migration_mode', 'ON', true)", conn, tx))
                     {
                         await modeCmd.ExecuteNonQueryAsync();
@@ -212,6 +254,36 @@ public static partial class SqlFirstMigrationRunner
             await using NpgsqlCommand unlockCmd = new("SELECT pg_advisory_unlock(@k)", conn);
             unlockCmd.Parameters.AddWithValue("k", lockKey);
             await unlockCmd.ExecuteNonQueryAsync();
+        }
+    }
+
+    /// <summary>
+    /// Runs migrations strictly as the migrator role, followed immediately by the mandatory post-migration
+    /// hardening step. Any hardening failure aborts the pipeline immediately (fail-closed).
+    /// </summary>
+    public static async Task RunMigrationAndHardeningPipelineAsync(
+        string migratorConnectionString,
+        string migrationsDir,
+        string metaTableName,
+        bool isLocalCore,
+        Func<Task> executeHardeningAsync)
+    {
+        ArgumentNullException.ThrowIfNull(executeHardeningAsync);
+
+        await VerifyMigrationsAppliedWithoutDriftAsync(
+            migratorConnectionString,
+            migrationsDir,
+            metaTableName,
+            isLocalCore);
+
+        try
+        {
+            await executeHardeningAsync();
+        }
+        catch (Exception ex)
+        {
+            throw new InvalidOperationException(
+                $"AH_HARDENING_PIPELINE_FAILED: mandatory post-migration hardening aborted pipeline ({ex.Message}).", ex);
         }
     }
 }

@@ -21,11 +21,28 @@ public sealed class BackupTests(Pg17TestFixture fx)
     }
 
     [Fact]
-    public async Task B_03_Backup_roles_denied_42501_on_application_and_internal_tables()
+    public async Task B_03_Backup_roles_denied_42501_on_all_90_localcore_and_all_14_edge_tables()
     {
+        // Dynamic sweep of ALL 90 LocalCore tables (SQL-DRIFT-06E2)
+        List<string> localTables = [];
+        await using (NpgsqlConnection su = await fx.OpenLocalSuperuserAsync())
+        await using (NpgsqlCommand q = new("""
+            SELECT schemaname || '.' || tablename FROM pg_tables
+            WHERE schemaname IN ('meta', 'app_security', 'core', 'sync_ops', 'backup_ops')
+            ORDER BY schemaname, tablename;
+            """, su))
+        await using (NpgsqlDataReader r = await q.ExecuteReaderAsync())
+        {
+            while (await r.ReadAsync())
+            {
+                localTables.Add(r.GetString(0));
+            }
+        }
+        Assert.Equal(90, localTables.Count);
+
         await using (NpgsqlConnection local = await fx.OpenLocalAsync("backup_db", fx.BackupDbPw))
         {
-            foreach (string tbl in new[] { "core.accounts", "core._internal_tx_seal_keys", "sync_ops.sync_nodes", "backup_ops.backup_jobs" })
+            foreach (string tbl in localTables)
             {
                 PostgresException ex = await Assert.ThrowsAsync<PostgresException>(async () =>
                 {
@@ -36,9 +53,26 @@ public sealed class BackupTests(Pg17TestFixture fx)
             }
         }
 
+        // Dynamic sweep of ALL 14 CloudEdge tables
+        List<string> edgeTables = [];
+        await using (NpgsqlConnection su = await fx.OpenEdgeSuperuserAsync())
+        await using (NpgsqlCommand q = new("""
+            SELECT schemaname || '.' || tablename FROM pg_tables
+            WHERE schemaname IN ('edge_meta', 'edge_security', 'edge_identity', 'edge_projection', 'edge_staging')
+            ORDER BY schemaname, tablename;
+            """, su))
+        await using (NpgsqlDataReader r = await q.ExecuteReaderAsync())
+        {
+            while (await r.ReadAsync())
+            {
+                edgeTables.Add(r.GetString(0));
+            }
+        }
+        Assert.Equal(14, edgeTables.Count);
+
         await using (NpgsqlConnection edge = await fx.OpenEdgeAsync("edge_backup_db", fx.EdgeBackupDbPw))
         {
-            foreach (string tbl in new[] { "edge_identity.portal_roles", "edge_identity._internal_edge_seal_keys", "edge_projection.read_only_projection_snapshots" })
+            foreach (string tbl in edgeTables)
             {
                 PostgresException ex = await Assert.ThrowsAsync<PostgresException>(async () =>
                 {

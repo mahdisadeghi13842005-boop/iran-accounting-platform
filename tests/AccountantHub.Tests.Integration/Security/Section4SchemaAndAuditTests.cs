@@ -103,13 +103,13 @@ public sealed class Section4SchemaAndAuditTests(Pg17TestFixture fx)
     }
 
     [Fact]
-    public async Task DDL_02_V0001_to_V0010_DAG_zero_tx_control_and_zero_drift()
+    public async Task DDL_02_V0001_to_V0011_DAG_zero_tx_control_and_zero_drift()
     {
         string migDir = Path.Combine(fx.RepoRoot, "db", "local_core", "migrations");
         string[] files = Directory.GetFiles(migDir, "V*.sql").OrderBy(f => f, StringComparer.Ordinal).ToArray();
-        Assert.Equal(10, files.Length);
+        Assert.Equal(11, files.Length);
 
-        for (int i = 1; i <= 10; i++)
+        for (int i = 1; i <= 11; i++)
         {
             Assert.StartsWith($"V{i:0000}__", Path.GetFileName(files[i - 1]), StringComparison.Ordinal);
         }
@@ -140,13 +140,13 @@ public sealed class Section4SchemaAndAuditTests(Pg17TestFixture fx)
             Assert.Equal(0L, Convert.ToInt64(await tblAcl.ExecuteScalarAsync(), CultureInfo.InvariantCulture));
         }
 
-        // Security functions in app_security, core, sync_ops, backup_ops must have 0 PUBLIC ACL entries
+        // Security functions in meta, app_security, core, sync_ops, backup_ops must have 0 PUBLIC ACL entries
         await using (NpgsqlCommand fnAcl = new("""
             SELECT count(*)
             FROM pg_proc p
             JOIN pg_namespace n ON n.oid = p.pronamespace
             CROSS JOIN LATERAL pg_catalog.aclexplode(COALESCE(p.proacl, acldefault('f', p.proowner))) a
-            WHERE n.nspname IN ('app_security', 'core', 'sync_ops', 'backup_ops')
+            WHERE n.nspname IN ('meta', 'app_security', 'core', 'sync_ops', 'backup_ops')
               AND a.grantee = 0;
             """, local))
         {

@@ -24,40 +24,47 @@ public sealed class Section4P1Tests(Pg17TestFixture fx)
     {
         await using NpgsqlConnection su = await fx.OpenLocalSuperuserAsync();
         Guid runId = Guid.NewGuid();
-        await using (NpgsqlCommand run = new("""
-            INSERT INTO core.fx_revaluation_runs(id, workspace_id, company_id, fiscal_year_id, run_date, status)
-            VALUES (@id, @ws, @c, @fy, '2025-12-20', 'DRAFT');
-            """, su))
+        await using (NpgsqlTransaction tx = await su.BeginTransactionAsync())
         {
-            run.Parameters.AddWithValue("id", runId);
-            run.Parameters.AddWithValue("ws", Pg17TestFixture.WsA);
-            run.Parameters.AddWithValue("c", Pg17TestFixture.CompA1);
-            run.Parameters.AddWithValue("fy", Pg17TestFixture.FyA1_1404);
-            await run.ExecuteNonQueryAsync();
-        }
+            await AcquireLockAsync(su, tx, Pg17TestFixture.CompA1, "FX_REVALUATION", runId);
+            await using (NpgsqlCommand run = new("""
+                INSERT INTO core.fx_revaluation_runs(id, workspace_id, company_id, fiscal_year_id, run_date, status)
+                VALUES (@id, @ws, @c, @fy, '2025-12-20', 'DRAFT');
+                """, su, tx))
+            {
+                run.Parameters.AddWithValue("id", runId);
+                run.Parameters.AddWithValue("ws", Pg17TestFixture.WsA);
+                run.Parameters.AddWithValue("c", Pg17TestFixture.CompA1);
+                run.Parameters.AddWithValue("fy", Pg17TestFixture.FyA1_1404);
+                await run.ExecuteNonQueryAsync();
+            }
 
-        // Valid USD decimal_places = 2 succeeds
-        await using (NpgsqlCommand ok = new("""
-            INSERT INTO core.fx_revaluation_lines(id, workspace_id, company_id, fiscal_year_id, revaluation_run_id, account_id, currency_code, currency_decimal_places, foreign_balance, closing_rate, gain_loss_base_amount)
-            VALUES (@id, @ws, @c, @fy, @run, @acc, 'USD', 2, 100, 600000, 50000);
-            """, su))
-        {
-            ok.Parameters.AddWithValue("id", Guid.NewGuid());
-            ok.Parameters.AddWithValue("ws", Pg17TestFixture.WsA);
-            ok.Parameters.AddWithValue("c", Pg17TestFixture.CompA1);
-            ok.Parameters.AddWithValue("fy", Pg17TestFixture.FyA1_1404);
-            ok.Parameters.AddWithValue("run", runId);
-            ok.Parameters.AddWithValue("acc", Pg17TestFixture.AccMoeinA1Cash);
-            await ok.ExecuteNonQueryAsync();
+            // Valid USD decimal_places = 2 succeeds
+            await using (NpgsqlCommand ok = new("""
+                INSERT INTO core.fx_revaluation_lines(id, workspace_id, company_id, fiscal_year_id, revaluation_run_id, account_id, currency_code, currency_decimal_places, foreign_balance, closing_rate, gain_loss_base_amount)
+                VALUES (@id, @ws, @c, @fy, @run, @acc, 'USD', 2, 100, 600000, 50000);
+                """, su, tx))
+            {
+                ok.Parameters.AddWithValue("id", Guid.NewGuid());
+                ok.Parameters.AddWithValue("ws", Pg17TestFixture.WsA);
+                ok.Parameters.AddWithValue("c", Pg17TestFixture.CompA1);
+                ok.Parameters.AddWithValue("fy", Pg17TestFixture.FyA1_1404);
+                ok.Parameters.AddWithValue("run", runId);
+                ok.Parameters.AddWithValue("acc", Pg17TestFixture.AccMoeinA1Cash);
+                await ok.ExecuteNonQueryAsync();
+            }
+            await tx.CommitAsync();
         }
 
         // Wrong decimal_places for USD (0 instead of 2) rejected with 23503 CFK
         PostgresException bad = await Assert.ThrowsAsync<PostgresException>(async () =>
         {
+            await using NpgsqlTransaction tx = await su.BeginTransactionAsync();
+            await AcquireLockAsync(su, tx, Pg17TestFixture.CompA1, "FX_REVALUATION", runId);
             await using NpgsqlCommand cmd = new("""
                 INSERT INTO core.fx_revaluation_lines(id, workspace_id, company_id, fiscal_year_id, revaluation_run_id, account_id, currency_code, currency_decimal_places, foreign_balance, closing_rate, gain_loss_base_amount)
                 VALUES (@id, @ws, @c, @fy, @run, @acc, 'USD', 0, 100, 600000, 50000);
-                """, su);
+                """, su, tx);
             cmd.Parameters.AddWithValue("id", Guid.NewGuid());
             cmd.Parameters.AddWithValue("ws", Pg17TestFixture.WsA);
             cmd.Parameters.AddWithValue("c", Pg17TestFixture.CompA1);
@@ -103,27 +110,34 @@ public sealed class Section4P1Tests(Pg17TestFixture fx)
         Guid run1 = Guid.NewGuid();
         Guid run2 = Guid.NewGuid();
 
-        await using (NpgsqlCommand seed = new("""
-            INSERT INTO core.fiscal_years(id, workspace_id, company_id, code, title, start_date, end_date, status)
-            VALUES (@fy, @ws, @c, 'FY1406-P13', 'سال مالی ۱۴۰۶', '2027-03-21', '2028-03-20', 'OPEN');
-            INSERT INTO core.closing_runs(id, workspace_id, company_id, fiscal_year_id, run_seq, status)
-            VALUES (@r1, @ws, @c, @fy, 1, 'FINALIZED');
-            """, su))
+        await using (NpgsqlTransaction tx = await su.BeginTransactionAsync())
         {
-            seed.Parameters.AddWithValue("fy", fy);
-            seed.Parameters.AddWithValue("r1", run1);
-            seed.Parameters.AddWithValue("ws", Pg17TestFixture.WsA);
-            seed.Parameters.AddWithValue("c", Pg17TestFixture.CompA1);
-            await seed.ExecuteNonQueryAsync();
+            await AcquireLockAsync(su, tx, Pg17TestFixture.CompA1, "CLOSING_RUN", run1);
+            await using (NpgsqlCommand seed = new("""
+                INSERT INTO core.fiscal_years(id, workspace_id, company_id, code, title, start_date, end_date, status)
+                VALUES (@fy, @ws, @c, 'FY1406-P13', 'سال مالی ۱۴۰۶', '2027-03-21', '2028-03-20', 'OPEN');
+                INSERT INTO core.closing_runs(id, workspace_id, company_id, fiscal_year_id, run_seq, status)
+                VALUES (@r1, @ws, @c, @fy, 1, 'FINALIZED');
+                """, su, tx))
+            {
+                seed.Parameters.AddWithValue("fy", fy);
+                seed.Parameters.AddWithValue("r1", run1);
+                seed.Parameters.AddWithValue("ws", Pg17TestFixture.WsA);
+                seed.Parameters.AddWithValue("c", Pg17TestFixture.CompA1);
+                await seed.ExecuteNonQueryAsync();
+            }
+            await tx.CommitAsync();
         }
 
         // Second FINALIZED run on same FY rejected by uq_cr_single_finalized (23505)
         PostgresException dupFin = await Assert.ThrowsAsync<PostgresException>(async () =>
         {
+            await using NpgsqlTransaction tx = await su.BeginTransactionAsync();
+            await AcquireLockAsync(su, tx, Pg17TestFixture.CompA1, "CLOSING_RUN", run2);
             await using NpgsqlCommand bad = new("""
                 INSERT INTO core.closing_runs(id, workspace_id, company_id, fiscal_year_id, run_seq, supersedes_closing_run_id, reopen_approval_request_id, status)
                 VALUES (@r2, @ws, @c, @fy, 2, @r1, @apr, 'FINALIZED');
-                """, su);
+                """, su, tx);
             bad.Parameters.AddWithValue("r2", run2);
             bad.Parameters.AddWithValue("r1", run1);
             bad.Parameters.AddWithValue("apr", Pg17TestFixture.ApprovalReqReopen);
@@ -135,19 +149,24 @@ public sealed class Section4P1Tests(Pg17TestFixture fx)
         Assert.Equal("23505", dupFin.SqlState);
 
         // Supersede run1 -> insert run2 with run_seq=2 and reopen approval succeeds!
-        await using (NpgsqlCommand ok = new("""
-            UPDATE core.closing_runs SET status = 'SUPERSEDED' WHERE id = @r1;
-            INSERT INTO core.closing_runs(id, workspace_id, company_id, fiscal_year_id, run_seq, supersedes_closing_run_id, reopen_approval_request_id, status)
-            VALUES (@r2, @ws, @c, @fy, 2, @r1, @apr, 'FINALIZED');
-            """, su))
+        await using (NpgsqlTransaction tx = await su.BeginTransactionAsync())
         {
-            ok.Parameters.AddWithValue("r1", run1);
-            ok.Parameters.AddWithValue("r2", run2);
-            ok.Parameters.AddWithValue("apr", Pg17TestFixture.ApprovalReqReopen);
-            ok.Parameters.AddWithValue("ws", Pg17TestFixture.WsA);
-            ok.Parameters.AddWithValue("c", Pg17TestFixture.CompA1);
-            ok.Parameters.AddWithValue("fy", fy);
-            await ok.ExecuteNonQueryAsync();
+            await AcquireLockAsync(su, tx, Pg17TestFixture.CompA1, "CLOSING_RUN", run1, run2);
+            await using (NpgsqlCommand ok = new("""
+                UPDATE core.closing_runs SET status = 'SUPERSEDED' WHERE id = @r1;
+                INSERT INTO core.closing_runs(id, workspace_id, company_id, fiscal_year_id, run_seq, supersedes_closing_run_id, reopen_approval_request_id, status)
+                VALUES (@r2, @ws, @c, @fy, 2, @r1, @apr, 'FINALIZED');
+                """, su, tx))
+            {
+                ok.Parameters.AddWithValue("r1", run1);
+                ok.Parameters.AddWithValue("r2", run2);
+                ok.Parameters.AddWithValue("apr", Pg17TestFixture.ApprovalReqReopen);
+                ok.Parameters.AddWithValue("ws", Pg17TestFixture.WsA);
+                ok.Parameters.AddWithValue("c", Pg17TestFixture.CompA1);
+                ok.Parameters.AddWithValue("fy", fy);
+                await ok.ExecuteNonQueryAsync();
+            }
+            await tx.CommitAsync();
         }
     }
 
@@ -303,6 +322,7 @@ public sealed class Section4P1Tests(Pg17TestFixture fx)
             Guid je = Guid.NewGuid();
             await using NpgsqlConnection c = await fx.OpenLocalSuperuserAsync();
             await using NpgsqlTransaction tx = await c.BeginTransactionAsync();
+            await AcquireLockAsync(c, tx, Pg17TestFixture.CompA1, "JOURNAL_ENTRY", je);
             await using NpgsqlCommand ins = new("""
                 INSERT INTO core.journal_entries(id, workspace_id, company_id, fiscal_year_id, fiscal_period_id, entry_number, entry_date, description, status, debit_total, credit_total, posted_at)
                 VALUES (@je, @ws, @c, @fy, @fp, @no, '2025-08-01', 'r14 leaf test', 'POSTED', 100, 100, clock_timestamp());
@@ -435,5 +455,22 @@ public sealed class Section4P1Tests(Pg17TestFixture fx)
             await cmd.ExecuteNonQueryAsync();
         });
         Assert.Contains("AH_CF_LINE_NOT_IN_TEMPLATE", badCf.MessageText, StringComparison.Ordinal);
+    }
+
+    private static async Task AcquireLockAsync(NpgsqlConnection conn, NpgsqlTransaction tx, Guid companyId, string domain, params Guid[] entityIds)
+    {
+        List<string> exprs = [];
+        for (int i = 0; i < entityIds.Length; i++)
+        {
+            exprs.Add($"core.source_tx_lock_keys(@c, @d, @e{i})");
+        }
+        await using NpgsqlCommand lk = new($"SELECT app_security.acquire_and_seal_source_tx_lock(ARRAY[{string.Join(",", exprs)}])", conn, tx);
+        lk.Parameters.AddWithValue("c", companyId);
+        lk.Parameters.AddWithValue("d", domain);
+        for (int i = 0; i < entityIds.Length; i++)
+        {
+            lk.Parameters.AddWithValue($"e{i}", entityIds[i]);
+        }
+        await lk.ExecuteNonQueryAsync();
     }
 }
