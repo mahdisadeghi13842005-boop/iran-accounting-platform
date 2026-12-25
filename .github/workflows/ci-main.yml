@@ -464,6 +464,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          MTLS_DIR="$RUNNER_TEMP/ah-mtls"
 
           # Check zero top-level transaction control in migrations/*.sql
           python3 - << 'PY'
@@ -990,6 +991,7 @@ jobs:
           pg1-database=local_core_db
           pg1-user=backup_db
           EOF
+          chmod 644 "$WORK/conf/pgbackrest.conf"
 
           docker run -d --name ah-lc06e2-primary \
             -e POSTGRES_DB=local_core_db \
@@ -1018,7 +1020,6 @@ jobs:
 
           docker exec ah-lc06e2-primary sh -c "
             chown -R postgres:postgres /var/lib/pgbackrest && chmod 750 /var/lib/pgbackrest
-            chmod 640 /etc/pgbackrest/pgbackrest.conf && chown postgres:postgres /etc/pgbackrest/pgbackrest.conf
           "
 
           # Bootstrap & run V0001..V0011 + 02_post_migration_hardening + 03_post_v0011_hardening
