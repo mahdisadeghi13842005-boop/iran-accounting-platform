@@ -5,8 +5,8 @@
 - **مخزن هدف:** `https://github.com/mahdisadeghi13842005-boop/iran-accounting-platform.git`
 - **مبنای قفل‌شده و مراجع:**
   - `db/local_core/migrations/V0001..V0010` و `db/cloud_edge/migrations/E0001..E0004` (تغییرناپذیر؛ `git diff` باید کاملاً خالی بماند)
-  - `docs/db/AH-DB-MAP-0.4.3-section-6-r1.3.md` (موجود در مخزن)
-  - اسناد بالادستی ارجاع‌شده در مأموریت (`AH-ARCH-LDM-SPEC-0.4`، بخش‌های ۱ تا ۵ `AH-DB-MAP-0.4.3`، `AH-DB-DRIFT-REGISTER-0.1`، `AH-DB-SECURITY-DECISIONS-0.1`، `AH-DB-MIGRATION-REMEDIATION-PLAN-0.1`) — *نکته شفافیت: سه دفتر رسمی فوق و `AH-ARCH-LDM-SPEC-0.4` خارج از مخزن git هستند؛ بنابراین هر مرزی که نیازمند تطبیق با این اسناد خارجی باشد به‌صراحت علامت‌گذاری شده است.*
+  - `docs/db/AH-DB-MAP-0.4.3-section-6.md` (موجود در مخزن — جایگزین دقیق فایل untracked قبلی `AH-DB-MAP-0.4.3-section-6-r1.3.md` با Hash یکسان)
+  - اسناد بالادستی ارجاع‌شده در مأموریت (`AH-ARCH-LDM-SPEC-0.4`، بخش‌های ۱ تا ۵ `AH-DB-MAP-0.4.3`، `AH-DB-DRIFT-REGISTER-0.1`، `AH-DB-SECURITY-DECISIONS-0.1`، `AH-DB-MIGRATION-REMEDIATION-PLAN-0.1`) — *نکته شفافیت: فایل‌های `AH-DB-DRIFT-REGISTER-0.1.md`، `AH-DB-SECURITY-DECISIONS-0.1.md` و `AH-DB-MIGRATION-REMEDIATION-PLAN-0.1.md` هنوز توسط مالک سند در `docs/db/` قرار داده نشده‌اند.*
 - **قرارداد محیط آزمون:** `PostgreSQL 17.12` + `.NET 10` (`TreatWarningsAsErrors=true`) + `pgBackRest 2.60.2` روی GitHub Actions CI.
 - **قانون مطلق تغییرناپذیری SQL:** صفر دستور کنترل تراکنش سطح بالا (`BEGIN` / `COMMIT` / `ROLLBACK` / `START TRANSACTION`) در فایل‌های `.sql`.
 - **وضعیت مستقل گیت‌های بخش ۴ (`EG-S4-01..03`):**
@@ -93,7 +93,7 @@
 
 | شناسه | پایگاه داده | پیش‌شرط | معیار قبولی دقیق | لایه آزمون | وضعیت فعلی |
 | --- | --- | --- | --- | --- | --- |
-| `SQL-DRIFT-06E2` | `local_core_db` | Job مستقل CI با `PG 17.12` + `pgBackRest 2.60.2` پس از `V0011` | اثبات `90/90` خطای `42501` برای `backup_db`؛ اجرای واقعی `stanza-create`، `check`، Full Base Backup، Pre-PITR data، Restore Point، Post-PITR Canary، `pg_switch_wal()`، بازیابی ایزوله، ۱۰۰٪ حضور Pre-PITR، `0` ردیف Canary، سلامت ۹۰ جدول و `FORCE RLS` و ثبت `rto_seconds` | PITR / ACL | `PLANNED` |
+| `SQL-DRIFT-06E2` | `local_core_db` | Job مستقل CI با `PG 17.12` + `pgBackRest 2.60.2` پس از `V0011` و `03_post_v0011_hardening.sql` *(بدون هیچ GRANT دستی در Sandbox)* | اثبات `90/90` خطای `42501` برای `backup_db`؛ اجرای واقعی `stanza-create`، `check`، Full Base Backup، Pre-PITR data، Restore Point، Post-PITR Canary، `pg_switch_wal()`، بازیابی ایزوله، ۱۰۰٪ حضور Pre-PITR، `0` ردیف Canary، سلامت ۹۰ جدول و `89` `FORCE RLS` و ثبت `rto_seconds` همراه با ۳ دسترسی رسمی `backup_db` (`pg_read_all_settings`, `pg_current_wal_lsn()`, `pg_control_checkpoint()`) | PITR / ACL | `IN PROGRESS (RE-VERIFICATION)` |
 
 ---
 
@@ -115,7 +115,7 @@
 | `SQL-DRIFT-01C/02B` & `01D` | `local_core_db` | تصویب سیاست Retention و Purge جداول Nonce | اجرای Purge محدودشده پس از انقضای TTL بدون امکان حذف Nonce معتبر | ACL / Trigger | `BLOCKED / DESIGN PENDING` |
 | `EDGE-DRIFT-03A2/03B3` | `cloud_edge_db` | تصویب سیاست Retention و Purge جداول Nonce پورتال | اجرای Purge محدودشده روی `_internal_edge_used_nonces` | ACL / Trigger | `BLOCKED / DESIGN PENDING` |
 | `DEC-LOCAL-TXCTX-01` | `local_core_db` | تصویب بازنگری امضای `app_security.set_tx_context` | اعتبارسنجی امضای مصوب جدید بدون شکست مصرف‌کنندگان | ACL / RLS | `BLOCKED / DESIGN PENDING` |
-| `SQL-DRIFT-04D2` | `local_core_db` | تصویب فهرست دقیق و سیاست `DELETE` روی ۹ جدول عملیاتی سبک | عدم ایجاد Allowlist عمومی `DELETE`؛ تطبیق دقیق با `AH-DB-DRIFT-REGISTER-0.1` *(کاندیداهای فعلی که بدون تغییر نگه داشته شدند: `task_comments`, `practice_tasks`, `document_folders`, `document_links`, `staging_items`, `voucher_templates`, `voucher_template_lines`, `recurring_voucher_schedules`, `financial_statement_lines`)* | ACL / RLS | `BLOCKED / DESIGN PENDING` |
+| `SQL-DRIFT-04D2` | `local_core_db` | تصویب فهرست دقیق و سیاست `DELETE` روی ۹ جدول عملیاتی سبک | عدم ایجاد Allowlist عمومی `DELETE`؛ فهرست دقیق و قطعی مطابق `AH-DB-DRIFT-REGISTER-0.1`: `core.engagement_projects`, `core.practice_tasks`, `core.task_comments`, `core.statutory_deadlines`, `core.document_folders`, `core.documents`, `core.document_links`, `core.staging_items`, `core.voucher_template_lines` | ACL / RLS | `BLOCKED / DESIGN PENDING` |
 | `SQL-DRIFT-04E2` | `local_core_db` | تصویب مسیر رسمی `INSERT` در `core.audit_logs` (#74) | ثبت ممیزی‌شده بدون ایجاد مسیر حدسی یا Grant مستقیم نامحدود | ACL / Trigger | `BLOCKED / DESIGN PENDING` |
 | `SQL-DRIFT-01F` / `04E3` | `local_core_db` | تصویب ماتریس نقش‌ها و عملیات `backup_ops` | تفکیک حداقلی ACL/RLS برای `backup_policies`, `backup_jobs`, `backup_chain_manifests`, `backup_restore_tests` | ACL / RLS | `BLOCKED / DESIGN PENDING` |
 | `SQL-DRIFT-05C` | `local_core_db` | تصویب ستون‌ها و مسیر Heartbeat در `sync_ops.sync_nodes` | عدم اعطای `UPDATE` عمومی به `sync_agent_db` | ACL / Trigger | `BLOCKED / DESIGN PENDING` |

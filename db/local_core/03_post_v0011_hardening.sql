@@ -118,20 +118,35 @@ GRANT UPDATE (status, updated_at) ON sync_ops.sync_outbox_events TO sync_agent_d
 REVOKE UPDATE, DELETE, TRUNCATE ON sync_ops.sync_inbox_receipts FROM sync_agent_db;
 GRANT UPDATE (receipt_status) ON sync_ops.sync_inbox_receipts TO sync_agent_db;
 
--- 15. SQL-DRIFT-04D1: REVOKE DELETE from app_runtime on the exact 40 unique tables (separate from 9 DESIGN-PENDING 04D2 tables)
+-- 15. SQL-DRIFT-04D1: REVOKE DELETE from app_runtime on the EXACT 40 unique tables matching AH-DB-DRIFT-REGISTER-0.1
+--     Excludes the exact 9 DESIGN-PENDING tables of SQL-DRIFT-04D2:
+--       core.engagement_projects, core.practice_tasks, core.task_comments, core.statutory_deadlines,
+--       core.document_folders, core.documents, core.document_links, core.staging_items, core.voucher_template_lines
 REVOKE DELETE ON TABLE
-    core.company_memberships,
-    core.approval_policies,
-    core.approval_requests,
-    core.audit_access_grants,
-    core.engagement_projects,
-    core.statutory_deadlines,
-    core.documents,
-    core.document_versions,
-    core.staging_item_events,
+    -- P0.5 children (2)
+    core.moadian_invoice_items,
+    core.closing_run_steps,
+    -- Calendar / lock / counters / reconciliation (6)
     core.fiscal_years,
     core.fiscal_periods,
     core.period_lock_history,
+    core.journal_number_counters,
+    core.journal_reconciliation_groups,
+    core.journal_reconciliation_allocations,
+    -- Financial statements / tax / FX / reports / templates (12)
+    core.financial_statement_templates,
+    core.financial_statement_template_versions,
+    core.financial_statement_lines,
+    core.cashflow_statement_templates,
+    core.cashflow_statement_template_versions,
+    core.exchange_rates,
+    core.tax_rules,
+    core.tax_returns,
+    core.report_runs,
+    core.report_run_lines,
+    core.voucher_templates,
+    core.recurring_voucher_schedules,
+    -- COA / dimensions / parties / cashboxes (14)
     core.account_groups,
     core.accounts,
     core.account_dimension_rules,
@@ -146,22 +161,27 @@ REVOKE DELETE ON TABLE
     core.projects,
     core.contracts,
     core.inventory_items,
-    core.journal_number_counters,
-    core.journal_reconciliation_groups,
-    core.journal_reconciliation_allocations,
-    core.financial_statement_templates,
-    core.financial_statement_template_versions,
-    core.cashflow_statement_templates,
-    core.cashflow_statement_template_versions,
-    core.exchange_rates,
-    core.tax_rules,
-    core.moadian_invoice_items,
-    core.tax_returns,
-    core.closing_run_steps,
-    core.report_runs,
-    core.report_run_lines
+    -- Governance / approvals / audit grants / events / document versions (6)
+    core.company_memberships,
+    core.approval_policies,
+    core.approval_requests,
+    core.audit_access_grants,
+    core.staging_item_events,
+    core.document_versions
 FROM app_runtime;
 
--- 16. Ensure zero PUBLIC access on all sequences & tables in all 5 schemas (idempotent)
+-- 16. SQL-DRIFT-06E2: Minimum empirically proven pgBackRest 2.60.2 grants for backup_db on PostgreSQL 17.12
+--     (Empirically proven in CI Run 51852826479 where stanza-create failed without pg_read_all_settings.)
+--     Consumers & security compatibility:
+--       - pg_read_all_settings (INHERIT TRUE, SET FALSE, ADMIN FALSE): pgBackRest reads server GUC parameters
+--         (data_directory, wal_level, archive_mode, archive_command, server_version_num) during stanza-create/check/backup.
+--       - pg_catalog.pg_current_wal_lsn(): pgBackRest reads current WAL LSN during check/backup (read-only, exact signature).
+--       - pg_catalog.pg_control_checkpoint(): pgBackRest reads pg_control checkpoint metadata during stanza-create/check/backup.
+--     Zero access to any application or _internal_* table (90/90 remain 42501); no pg_checkpoint, no pg_read_all_data, no BYPASSRLS.
+GRANT pg_read_all_settings TO backup_db WITH INHERIT TRUE, SET FALSE, ADMIN FALSE;
+GRANT EXECUTE ON FUNCTION pg_catalog.pg_current_wal_lsn() TO backup_db;
+GRANT EXECUTE ON FUNCTION pg_catalog.pg_control_checkpoint() TO backup_db;
+
+-- 17. Ensure zero PUBLIC access on all sequences & tables in all 5 schemas (idempotent)
 REVOKE ALL ON ALL TABLES IN SCHEMA meta, app_security, core, sync_ops, backup_ops FROM PUBLIC;
 REVOKE ALL ON ALL SEQUENCES IN SCHEMA meta, app_security, core, sync_ops, backup_ops FROM PUBLIC;

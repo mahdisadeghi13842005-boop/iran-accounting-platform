@@ -1053,20 +1053,19 @@ jobs:
           "
           docker exec ah-lc06e2-primary psql -U postgres -d local_core_db -c "SELECT pg_reload_conf();"
 
-          # First attempt pgBackRest with strictly official 00_roles_and_schemas.sql backup_db grants (ZERO speculative extra grants)
-          echo "=== Attempt stanza-create with official baseline backup_db grants ==="
-          EXTRA_GRANTS_NEEDED="NONE"
-          if ! docker exec -u postgres ah-lc06e2-primary pgbackrest --stanza=local_core stanza-create; then
-            echo "OFFICIAL_STANZA_CREATE=FAILED (logging empirical privilege gap)"
-            EXTRA_GRANTS_NEEDED="pg_read_all_settings,pg_current_wal_lsn,pg_control_checkpoint"
-            docker exec ah-lc06e2-primary psql -U postgres -d local_core_db -v ON_ERROR_STOP=1 -c "
-              GRANT pg_read_all_settings TO backup_db WITH INHERIT TRUE, SET FALSE, ADMIN FALSE;
-              GRANT EXECUTE ON FUNCTION pg_catalog.pg_current_wal_lsn() TO backup_db;
-              GRANT EXECUTE ON FUNCTION pg_catalog.pg_control_checkpoint() TO backup_db;
-            "
-            docker exec -u postgres ah-lc06e2-primary pgbackrest --stanza=local_core stanza-create
-          fi
-          echo "EXTRA_GRANTS_EMPIRICALLY_REQUIRED=${EXTRA_GRANTS_NEEDED}"
+          # Official verification: ZERO manual GRANTs allowed in sandbox! All backup_db grants come strictly from 00_roles_and_schemas.sql + 03_post_v0011_hardening.sql
+          echo "=== Verify backup_db memberships from official Bootstrap + 03_post_v0011_hardening.sql ==="
+          docker exec ah-lc06e2-primary psql -U postgres -d local_core_db -v ON_ERROR_STOP=1 -c \
+            "SELECT g.rolname, am.inherit_option, am.set_option, am.admin_option FROM pg_auth_members am JOIN pg_roles r ON r.oid=am.member JOIN pg_roles g ON g.oid=am.roleid WHERE r.rolname='backup_db' ORDER BY g.rolname;"
+          echo "=== Verify backup_db exact pg_catalog function privileges ==="
+          docker exec ah-lc06e2-primary psql -U postgres -d local_core_db -v ON_ERROR_STOP=1 -c \
+            "SELECT has_function_privilege('backup_db', 'pg_catalog.pg_current_wal_lsn()', 'EXECUTE') AS cur_wal_lsn, has_function_privilege('backup_db', 'pg_catalog.pg_control_checkpoint()', 'EXECUTE') AS ctrl_ckpt, has_function_privilege('backup_db', 'pg_catalog.pg_backup_start(text, boolean)', 'EXECUTE') AS bkp_start, has_function_privilege('backup_db', 'pg_catalog.pg_backup_stop(boolean)', 'EXECUTE') AS bkp_stop, has_function_privilege('backup_db', 'pg_catalog.pg_switch_wal()', 'EXECUTE') AS switch_wal, has_function_privilege('backup_db', 'pg_catalog.pg_create_restore_point(text)', 'EXECUTE') AS create_rp;"
+          echo "=== Secret-leakage audit of pg_settings visible to backup_db ==="
+          docker exec -e PGPASSWORD="$BKP_PW" ah-lc06e2-primary psql -h 127.0.0.1 -U backup_db -d local_core_db -c \
+            "SELECT name, setting FROM pg_settings WHERE name ~* 'pass|secret|key' AND setting <> '' ORDER BY name;"
+          docker exec -u postgres ah-lc06e2-primary pgbackrest --stanza=local_core stanza-create
+          echo "OFFICIAL_NO_MANUAL_GRANT_STANZA_CREATE=OK"
+          echo "MANUAL_SANDBOX_GRANTS=NONE"
           echo "STANZA_CREATE=OK"
 
           docker exec -u postgres ah-lc06e2-primary pgbackrest --stanza=local_core check

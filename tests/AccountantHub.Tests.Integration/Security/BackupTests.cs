@@ -16,8 +16,21 @@ public sealed class BackupTests(Pg17TestFixture fx)
     [Fact]
     public async Task B_02_Backup_roles_inherit_pg_read_all_stats_without_set_or_admin_option()
     {
-        await VerifyStatsMembershipAsync(true, "backup_db", fx.BackupDbPw, ["pg_read_all_stats"]);
+        await VerifyStatsMembershipAsync(true, "backup_db", fx.BackupDbPw, ["pg_read_all_settings", "pg_read_all_stats"]);
         await VerifyStatsMembershipAsync(false, "edge_backup_db", fx.EdgeBackupDbPw, ["pg_read_all_settings", "pg_read_all_stats"]);
+
+        // SQL-DRIFT-06E2: Verify exact EXECUTE signatures granted to backup_db (no superuser, no pg_checkpoint)
+        await using NpgsqlConnection su = await fx.OpenLocalSuperuserAsync();
+        await using (NpgsqlCommand fn = new("""
+            SELECT has_function_privilege('backup_db', 'pg_catalog.pg_current_wal_lsn()', 'EXECUTE'),
+                   has_function_privilege('backup_db', 'pg_catalog.pg_control_checkpoint()', 'EXECUTE');
+            """, su))
+        {
+            await using NpgsqlDataReader r = await fn.ExecuteReaderAsync();
+            Assert.True(await r.ReadAsync());
+            Assert.True(r.GetBoolean(0));
+            Assert.True(r.GetBoolean(1));
+        }
     }
 
     [Fact]

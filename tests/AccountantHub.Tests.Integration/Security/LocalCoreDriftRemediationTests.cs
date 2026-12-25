@@ -11,24 +11,45 @@ public sealed partial class LocalCoreDriftRemediationTests(Pg17TestFixture fx)
     [GeneratedRegex(@"session_user\s*=\s*'postgres'", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex PostgresBypassRegex();
 
-    private static readonly string[] Exact40DeleteRevokedTables =
+    public static readonly string[] Exact40DeleteRevokedTables =
     [
-        "core.company_memberships", "core.approval_policies", "core.approval_requests",
-        "core.audit_access_grants", "core.engagement_projects", "core.statutory_deadlines",
-        "core.documents", "core.document_versions", "core.staging_item_events",
+        // P0.5 children (2)
+        "core.moadian_invoice_items", "core.closing_run_steps",
+        // Calendar / lock / counters / reconciliation (6)
         "core.fiscal_years", "core.fiscal_periods", "core.period_lock_history",
+        "core.journal_number_counters", "core.journal_reconciliation_groups", "core.journal_reconciliation_allocations",
+        // Financial statements / tax / FX / reports / templates (12)
+        "core.financial_statement_templates", "core.financial_statement_template_versions", "core.financial_statement_lines",
+        "core.cashflow_statement_templates", "core.cashflow_statement_template_versions", "core.exchange_rates",
+        "core.tax_rules", "core.tax_returns", "core.report_runs",
+        "core.report_run_lines", "core.voucher_templates", "core.recurring_voucher_schedules",
+        // COA / dimensions / parties / cashboxes (14)
         "core.account_groups", "core.accounts", "core.account_dimension_rules",
         "core.analytical_dimensions", "core.parties", "core.party_pii_profiles",
         "core.party_bank_accounts", "core.bank_accounts", "core.cashboxes",
         "core.cashbox_custodian_history", "core.cost_centers", "core.projects",
-        "core.contracts", "core.inventory_items", "core.journal_number_counters",
-        "core.journal_reconciliation_groups", "core.journal_reconciliation_allocations",
-        "core.financial_statement_templates", "core.financial_statement_template_versions",
-        "core.cashflow_statement_templates", "core.cashflow_statement_template_versions",
-        "core.exchange_rates", "core.tax_rules", "core.moadian_invoice_items",
-        "core.tax_returns", "core.closing_run_steps", "core.report_runs",
-        "core.report_run_lines"
+        "core.contracts", "core.inventory_items",
+        // Governance / approvals / audit grants / events / document versions (6)
+        "core.company_memberships", "core.approval_policies", "core.approval_requests",
+        "core.audit_access_grants", "core.staging_item_events", "core.document_versions"
     ];
+
+    public static readonly string[] Exact9DesignPendingTables =
+    [
+        "core.engagement_projects", "core.practice_tasks", "core.task_comments",
+        "core.statutory_deadlines", "core.document_folders", "core.documents",
+        "core.document_links", "core.staging_items", "core.voucher_template_lines"
+    ];
+
+    public static TheoryData<string> DeleteRevoked40Data()
+    {
+        TheoryData<string> data = new();
+        foreach (string tbl in Exact40DeleteRevokedTables)
+        {
+            data.Add(tbl);
+        }
+        return data;
+    }
 
     [Fact]
     public async Task SQL_DRIFT_02C_System_job_invalid_mac_on_suspended_ws_no_oracle_and_zero_nonce()
@@ -328,43 +349,154 @@ public sealed partial class LocalCoreDriftRemediationTests(Pg17TestFixture fx)
         await tx.RollbackAsync();
     }
 
-    [Fact]
-    public async Task SQL_DRIFT_04D1_All_40_unique_tables_deny_DELETE_42501_and_zero_delete_policies()
+    [Theory]
+    [MemberData(nameof(DeleteRevoked40Data))]
+    public async Task SQL_DRIFT_04D1_Table_denies_DELETE_via_ACL_zero_RLS_policy_and_triggers_checked(string qualifiedTable)
     {
-        Assert.Equal(40, Exact40DeleteRevokedTables.Length);
-        Assert.Equal(40, Exact40DeleteRevokedTables.Distinct(StringComparer.Ordinal).Count());
+        string[] parts = qualifiedTable.Split('.');
+        string schema = parts[0];
+        string table = parts[1];
 
         await using (NpgsqlConnection su = await fx.OpenLocalSuperuserAsync())
         {
-            await using NpgsqlCommand pol = new("""
-                SELECT schemaname || '.' || tablename || '.' || policyname
-                FROM pg_policies
-                WHERE schemaname || '.' || tablename = ANY(@tbls)
-                  AND cmd = 'DELETE'
+            // Layer 1 (ACL catalog): app_runtime MUST NOT have DELETE privilege
+            await using (NpgsqlCommand aclCmd = new("SELECT has_table_privilege('app_runtime', @t, 'DELETE')", su))
+            {
+                aclCmd.Parameters.AddWithValue("t", qualifiedTable);
+                Assert.False((bool)(await aclCmd.ExecuteScalarAsync())!, $"ACL violation: app_runtime still has DELETE on {qualifiedTable}");
+            }
+
+            // Layer 2 (RLS catalog): ZERO effective DELETE or ALL policies for app_runtime
+            await using (NpgsqlCommand polCmd = new("""
+                SELECT count(*) FROM pg_policies
+                WHERE schemaname = @s AND tablename = @tb
+                  AND cmd IN ('DELETE', 'ALL')
                   AND 'app_runtime' = ANY(roles);
-                """, su);
-            pol.Parameters.AddWithValue("tbls", Exact40DeleteRevokedTables);
-            Assert.Null(await pol.ExecuteScalarAsync());
+                """, su))
+            {
+                polCmd.Parameters.AddWithValue("s", schema);
+                polCmd.Parameters.AddWithValue("tb", table);
+                Assert.Equal(0L, Convert.ToInt64(await polCmd.ExecuteScalarAsync(), CultureInfo.InvariantCulture));
+            }
+
+            // Layer 3 (Trigger catalog): verify any non-internal triggers on this table are enabled ('O')
+            await using (NpgsqlCommand trgCmd = new("""
+                SELECT count(*) FROM pg_trigger t
+                JOIN pg_class c ON c.oid = t.tgrelid
+                JOIN pg_namespace n ON n.oid = c.relnamespace
+                WHERE n.nspname = @s AND c.relname = @tb
+                  AND NOT t.tgisinternal
+                  AND t.tgenabled <> 'O';
+                """, su))
+            {
+                trgCmd.Parameters.AddWithValue("s", schema);
+                trgCmd.Parameters.AddWithValue("tb", table);
+                Assert.Equal(0L, Convert.ToInt64(await trgCmd.ExecuteScalarAsync(), CultureInfo.InvariantCulture));
+            }
         }
 
+        // Layer 1 (ACL runtime): real app_runtime DELETE MUST throw SQLSTATE 42501
+        await using NpgsqlConnection rt = await fx.OpenLocalAsync("app_runtime", fx.AppRuntimePw);
+        await using NpgsqlTransaction tx = await rt.BeginTransactionAsync();
+        await fx.ActivateLocalUserContextAsync(rt, tx, Pg17TestFixture.WsA, Pg17TestFixture.UserA1, Pg17TestFixture.SessionA1, Pg17TestFixture.CompA1);
+        PostgresException ex = await Assert.ThrowsAsync<PostgresException>(async () =>
+        {
+            await using NpgsqlCommand del = new($"DELETE FROM {qualifiedTable} WHERE false", rt, tx);
+            await del.ExecuteNonQueryAsync();
+        });
+        Assert.Equal("42501", ex.SqlState);
+        Assert.Contains("permission denied", ex.MessageText, StringComparison.OrdinalIgnoreCase);
+        await tx.RollbackAsync();
+    }
+
+    [Fact]
+    public async Task SQL_DRIFT_04D1_Exact_40_vs_9_disjoint_sets_and_positive_CRUD_preserved()
+    {
+        Assert.Equal(40, Exact40DeleteRevokedTables.Length);
+        Assert.Equal(40, Exact40DeleteRevokedTables.Distinct(StringComparer.Ordinal).Count());
+        Assert.Equal(9, Exact9DesignPendingTables.Length);
+        Assert.Equal(9, Exact9DesignPendingTables.Distinct(StringComparer.Ordinal).Count());
+        Assert.Empty(Exact40DeleteRevokedTables.Intersect(Exact9DesignPendingTables, StringComparer.Ordinal));
+
+        // Positive path: verify SELECT/INSERT/UPDATE still succeed for app_runtime on the 3 tables moved INTO 04D1
+        // AND the 3 tables moved OUT to 04D2 (no unintended regression)
         await using NpgsqlConnection rt = await fx.OpenLocalAsync("app_runtime", fx.AppRuntimePw);
         await using NpgsqlTransaction tx = await rt.BeginTransactionAsync();
         await fx.ActivateLocalUserContextAsync(rt, tx, Pg17TestFixture.WsA, Pg17TestFixture.UserA1, Pg17TestFixture.SessionA1, Pg17TestFixture.CompA1);
 
-        int deniedCount = 0;
-        foreach (string tbl in Exact40DeleteRevokedTables)
+        Guid vtId = Guid.NewGuid();
+        Guid rvsId = Guid.NewGuid();
+        Guid fstId = Guid.NewGuid();
+        Guid fstvId = Guid.NewGuid();
+        Guid fslId = Guid.NewGuid();
+        Guid epId = Guid.NewGuid();
+        Guid sdId = Guid.NewGuid();
+        Guid docId = Guid.NewGuid();
+
+        await using (NpgsqlCommand pos = new("""
+            INSERT INTO core.voucher_templates(id, workspace_id, company_id, template_code, title)
+            VALUES (@vt, @ws, @c, @code1, 'الگوی آزمون');
+            UPDATE core.voucher_templates SET title = 'الگوی آزمون ویرایش‌شده' WHERE id = @vt;
+
+            INSERT INTO core.recurring_voucher_schedules(id, workspace_id, company_id, template_id, schedule_cron, next_run_date)
+            VALUES (@rvs, @ws, @c, @vt, '0 9 1 * *', '2026-04-01');
+            UPDATE core.recurring_voucher_schedules SET is_active = false WHERE id = @rvs;
+
+            INSERT INTO core.financial_statement_templates(id, workspace_id, company_id, template_code, title, statement_type)
+            VALUES (@fst, @ws, @c, @code2, 'تراز آزمون', 'BALANCE_SHEET');
+            INSERT INTO core.financial_statement_template_versions(id, workspace_id, company_id, template_id, version_no, effective_from, status)
+            VALUES (@fstv, @ws, @c, @fst, 1, '2025-03-21', 'DRAFT');
+            INSERT INTO core.financial_statement_lines(id, workspace_id, company_id, template_version_id, line_code, title, sort_order)
+            VALUES (@fsl, @ws, @c, @fstv, 'L01', 'دارایی', 1);
+            UPDATE core.financial_statement_lines SET title = 'دارایی جاری' WHERE id = @fsl;
+
+            INSERT INTO core.engagement_projects(id, workspace_id, company_id, project_code, title)
+            VALUES (@ep, @ws, @c, @code3, 'پروژه آزمون');
+            UPDATE core.engagement_projects SET status = 'COMPLETED' WHERE id = @ep;
+
+            INSERT INTO core.statutory_deadlines(id, workspace_id, company_id, obligation_code, title, due_date)
+            VALUES (@sd, @ws, @c, 'VAT-Q1', 'مهلت مالیات', '2026-06-21');
+            UPDATE core.statutory_deadlines SET status = 'SUBMITTED' WHERE id = @sd;
+
+            INSERT INTO core.documents(id, workspace_id, company_id, document_code, title, mime_type)
+            VALUES (@doc, @ws, @c, @code4, 'سند آزمون', 'application/pdf');
+            UPDATE core.documents SET title = 'سند آزمون ویرایش‌شده' WHERE id = @doc;
+            """, rt, tx))
         {
-            await tx.SaveAsync("sp_d");
-            PostgresException ex = await Assert.ThrowsAsync<PostgresException>(async () =>
-            {
-                await using NpgsqlCommand del = new($"DELETE FROM {tbl} WHERE false", rt, tx);
-                await del.ExecuteNonQueryAsync();
-            });
-            Assert.Equal("42501", ex.SqlState);
-            deniedCount++;
-            await tx.RollbackAsync("sp_d");
+            pos.Parameters.AddWithValue("ws", Pg17TestFixture.WsA);
+            pos.Parameters.AddWithValue("c", Pg17TestFixture.CompA1);
+            pos.Parameters.AddWithValue("vt", vtId);
+            pos.Parameters.AddWithValue("rvs", rvsId);
+            pos.Parameters.AddWithValue("fst", fstId);
+            pos.Parameters.AddWithValue("fstv", fstvId);
+            pos.Parameters.AddWithValue("fsl", fslId);
+            pos.Parameters.AddWithValue("ep", epId);
+            pos.Parameters.AddWithValue("sd", sdId);
+            pos.Parameters.AddWithValue("doc", docId);
+            pos.Parameters.AddWithValue("code1", $"VT-{vtId:N}"[..16]);
+            pos.Parameters.AddWithValue("code2", $"FST-{fstId:N}"[..16]);
+            pos.Parameters.AddWithValue("code3", $"EP-{epId:N}"[..16]);
+            pos.Parameters.AddWithValue("code4", $"DOC-{docId:N}"[..16]);
+            await pos.ExecuteNonQueryAsync();
         }
-        Assert.Equal(40, deniedCount);
+
+        // Verify SELECT sees the inserted rows under FORCE RLS
+        foreach ((string tbl, Guid id) in new[]
+        {
+            ("core.voucher_templates", vtId),
+            ("core.recurring_voucher_schedules", rvsId),
+            ("core.financial_statement_lines", fslId),
+            ("core.engagement_projects", epId),
+            ("core.statutory_deadlines", sdId),
+            ("core.documents", docId)
+        })
+        {
+            await using NpgsqlCommand q = new($"SELECT count(*) FROM {tbl} WHERE id = @id", rt, tx);
+            q.Parameters.AddWithValue("id", id);
+            Assert.Equal(1L, Convert.ToInt64(await q.ExecuteScalarAsync(), CultureInfo.InvariantCulture));
+        }
+
+        await tx.RollbackAsync();
     }
 
     [Fact]

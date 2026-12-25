@@ -133,7 +133,7 @@ public sealed partial class StructuralAuditTests(Pg17TestFixture fx)
             SELECT member, granted_role FROM m
             WHERE NOT (
                 (member IN ('backup_db', 'edge_backup_db') AND granted_role = 'pg_read_all_stats' AND inherit_option AND NOT set_option AND NOT admin_option)
-                OR (member = 'edge_backup_db' AND granted_role = 'pg_read_all_settings' AND inherit_option AND NOT set_option AND NOT admin_option)
+                OR (member IN ('backup_db', 'edge_backup_db') AND granted_role = 'pg_read_all_settings' AND inherit_option AND NOT set_option AND NOT admin_option)
             );
             """;
 

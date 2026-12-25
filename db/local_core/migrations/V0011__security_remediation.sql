@@ -1560,20 +1560,35 @@ BEGIN
         );
     END LOOP;
 
-    -- SQL-DRIFT-04D1: EXACTLY 40 unique tables (excludes 9 DESIGN-PENDING light operational tables of SQL-DRIFT-04D2)
+    -- SQL-DRIFT-04D1: EXACTLY 40 unique tables matching official AH-DB-DRIFT-REGISTER-0.1
+    -- Excludes exact 9 DESIGN-PENDING tables of SQL-DRIFT-04D2:
+    --   core.engagement_projects, core.practice_tasks, core.task_comments, core.statutory_deadlines,
+    --   core.document_folders, core.documents, core.document_links, core.staging_items, core.voucher_template_lines
     FOREACH tbl IN ARRAY ARRAY[
-        'core.company_memberships',
-        'core.approval_policies',
-        'core.approval_requests',
-        'core.audit_access_grants',
-        'core.engagement_projects',
-        'core.statutory_deadlines',
-        'core.documents',
-        'core.document_versions',
-        'core.staging_item_events',
+        -- P0.5 children (2)
+        'core.moadian_invoice_items',
+        'core.closing_run_steps',
+        -- Calendar / lock / counters / reconciliation (6)
         'core.fiscal_years',
         'core.fiscal_periods',
         'core.period_lock_history',
+        'core.journal_number_counters',
+        'core.journal_reconciliation_groups',
+        'core.journal_reconciliation_allocations',
+        -- Financial statements / tax / FX / reports / templates (12)
+        'core.financial_statement_templates',
+        'core.financial_statement_template_versions',
+        'core.financial_statement_lines',
+        'core.cashflow_statement_templates',
+        'core.cashflow_statement_template_versions',
+        'core.exchange_rates',
+        'core.tax_rules',
+        'core.tax_returns',
+        'core.report_runs',
+        'core.report_run_lines',
+        'core.voucher_templates',
+        'core.recurring_voucher_schedules',
+        -- COA / dimensions / parties / cashboxes (14)
         'core.account_groups',
         'core.accounts',
         'core.account_dimension_rules',
@@ -1588,20 +1603,13 @@ BEGIN
         'core.projects',
         'core.contracts',
         'core.inventory_items',
-        'core.journal_number_counters',
-        'core.journal_reconciliation_groups',
-        'core.journal_reconciliation_allocations',
-        'core.financial_statement_templates',
-        'core.financial_statement_template_versions',
-        'core.cashflow_statement_templates',
-        'core.cashflow_statement_template_versions',
-        'core.exchange_rates',
-        'core.tax_rules',
-        'core.moadian_invoice_items',
-        'core.tax_returns',
-        'core.closing_run_steps',
-        'core.report_runs',
-        'core.report_run_lines'
+        -- Governance / approvals / audit grants / events / document versions (6)
+        'core.company_memberships',
+        'core.approval_policies',
+        'core.approval_requests',
+        'core.audit_access_grants',
+        'core.staging_item_events',
+        'core.document_versions'
     ]
     LOOP
         EXECUTE format('DROP POLICY IF EXISTS p_runtime_delete ON %s', tbl);
