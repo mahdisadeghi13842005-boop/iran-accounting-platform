@@ -333,37 +333,34 @@ public sealed class CloudEdgeDriftRemediationTests(Pg17TestFixture fx)
         }
 
         // 3. Stale/wrong epoch rejected on E6 & 4. Overwriting confirmed E8 receipt rejected (AH_E8_RECEIPT_IMMUTABLE)
-        Guid e8ConfId = Guid.NewGuid();
-        await using (NpgsqlConnection su = await fx.OpenEdgeSuperuserAsync())
+        // Seed E8 strictly via official edge_portal_runtime gateway (zero postgres bypass!)
+        await using (NpgsqlConnection rt = await fx.OpenEdgeAsync("edge_portal_runtime", fx.EdgePortalRuntimePw))
+        await using (NpgsqlTransaction tx = await rt.BeginTransactionAsync())
         {
-            await using NpgsqlCommand seed = new("""
-                INSERT INTO edge_staging.edge_audit_event_outbox(id, workspace_id, company_id, actor_user_id, actor_session_id, actor_scope, event_code, source_resource_type, projection_snapshot_id, delivery_status, local_receipt_id, confirmed_at, purge_after)
-                VALUES (@id, @ws, @c, @u, @s, 'COMPANY_PORTAL', 'CONF_TEST', 'PROJECTION_SNAPSHOT', @ps, 'DELIVERED', @rid, clock_timestamp(), clock_timestamp() + interval '30 days');
-                """, su);
-            seed.Parameters.AddWithValue("id", e8ConfId);
-            seed.Parameters.AddWithValue("ws", Pg17TestFixture.WsA);
-            seed.Parameters.AddWithValue("c", Pg17TestFixture.CompA1);
-            seed.Parameters.AddWithValue("u", Pg17TestFixture.EdgeCredA1);
-            seed.Parameters.AddWithValue("s", Pg17TestFixture.EdgeSessionA1);
-            seed.Parameters.AddWithValue("ps", Pg17TestFixture.EdgeProjA1Kpi);
-            seed.Parameters.AddWithValue("rid", Guid.NewGuid());
-            await seed.ExecuteNonQueryAsync();
-
-            PostgresException owEx = await Assert.ThrowsAsync<PostgresException>(async () =>
-            {
-                await using NpgsqlCommand upd = new("UPDATE edge_staging.edge_audit_event_outbox SET local_receipt_id = @r WHERE id = @id", su);
-                upd.Parameters.AddWithValue("r", Guid.NewGuid());
-                upd.Parameters.AddWithValue("id", e8ConfId);
-                await upd.ExecuteNonQueryAsync();
-            });
-            Assert.Equal("42501", owEx.SqlState);
-            Assert.Contains("AH_E8_RECEIPT_IMMUTABLE", owEx.MessageText, StringComparison.Ordinal);
+            await fx.ActivateEdgePortalContextAsync(rt, tx, Pg17TestFixture.WsA, Pg17TestFixture.EdgeCredA1, Pg17TestFixture.CompA1, Pg17TestFixture.EdgeSessionA1);
+            await using NpgsqlCommand aud = new("SELECT edge_staging.record_portal_view_audit('PROJECTION_SNAPSHOT', @id, 'FENCE_CONF_TEST')", rt, tx);
+            aud.Parameters.AddWithValue("id", Pg17TestFixture.EdgeProjA1Kpi);
+            await aud.ExecuteNonQueryAsync();
+            await tx.CommitAsync();
         }
 
-        // 5. Suspended/Archived workspace rejected & 6. Concurrent FOR SHARE fencing verified
+        Guid e8ConfId;
+        await using (NpgsqlConnection su = await fx.OpenEdgeSuperuserAsync())
+        {
+            await using NpgsqlCommand find = new("SELECT id FROM edge_staging.edge_audit_event_outbox WHERE event_code = 'FENCE_CONF_TEST' LIMIT 1", su);
+            e8ConfId = (Guid)(await find.ExecuteScalarAsync())!;
+        }
+
+        // Confirm receipt via real mTLS edge_sync_ingestor (active primary node-a1)
         await using (NpgsqlDataSource dsA1 = fx.BuildMtlsDataSource(false, "edge_sync_ingestor", fx.EdgeSyncIngestorPw, "node-a1"))
         await using (NpgsqlConnection conn = await dsA1.OpenConnectionAsync())
         {
+            await using NpgsqlCommand cf = new("SELECT edge_staging.confirm_audit_outbox_receipt(@id, @rid, clock_timestamp() + interval '30 days')", conn);
+            cf.Parameters.AddWithValue("id", e8ConfId);
+            cf.Parameters.AddWithValue("rid", Guid.NewGuid());
+            await cf.ExecuteNonQueryAsync();
+
+            // 5. Wrong/stale epoch rejected on E6
             PostgresException epEx = await Assert.ThrowsAsync<PostgresException>(async () =>
             {
                 await using NpgsqlCommand c = new("SELECT edge_projection.upsert_projection_snapshot(@id, @c, @fy, 'KPI_SUMMARY', NULL, NULL, 'Stale', '{}'::jsonb, 999)", conn);
@@ -373,6 +370,20 @@ public sealed class CloudEdgeDriftRemediationTests(Pg17TestFixture fx)
                 await c.ExecuteNonQueryAsync();
             });
             Assert.Equal("42501", epEx.SqlState);
+        }
+
+        // 4. Attempting to overwrite confirmed E8 receipt MUST be rejected by BEFORE UPDATE trigger (AH_E8_RECEIPT_IMMUTABLE)
+        await using (NpgsqlConnection su = await fx.OpenEdgeSuperuserAsync())
+        {
+            PostgresException owEx = await Assert.ThrowsAsync<PostgresException>(async () =>
+            {
+                await using NpgsqlCommand upd = new("UPDATE edge_staging.edge_audit_event_outbox SET local_receipt_id = @r WHERE id = @id", su);
+                upd.Parameters.AddWithValue("r", Guid.NewGuid());
+                upd.Parameters.AddWithValue("id", e8ConfId);
+                await upd.ExecuteNonQueryAsync();
+            });
+            Assert.Equal("42501", owEx.SqlState);
+            Assert.Contains("AH_E8_RECEIPT_IMMUTABLE", owEx.MessageText, StringComparison.Ordinal);
         }
     }
 

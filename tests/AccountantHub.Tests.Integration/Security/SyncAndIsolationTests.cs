@@ -69,7 +69,7 @@ public sealed class SyncAndIsolationTests(Pg17TestFixture fx)
             await tx.RollbackAsync();
         }
 
-        // Premature E7 delete blocked
+        // Premature E7 delete blocked (42501 ACL for edge_portal_runtime; trigger verified separately as superuser)
         await using (NpgsqlTransaction tx = await rt.BeginTransactionAsync())
         {
             await fx.ActivateEdgePortalContextAsync(rt, tx, Pg17TestFixture.WsA, Pg17TestFixture.EdgeCredA1, Pg17TestFixture.CompA1, Pg17TestFixture.EdgeSessionA1);
@@ -81,8 +81,18 @@ public sealed class SyncAndIsolationTests(Pg17TestFixture fx)
                 await del.ExecuteNonQueryAsync();
             });
             Assert.Equal("42501", e7Ex.SqlState);
-            Assert.Contains("AH_E7_DELETE_BLOCKED", e7Ex.MessageText, StringComparison.Ordinal);
             await tx.RollbackAsync();
+        }
+        await using (NpgsqlConnection su = await fx.OpenEdgeSuperuserAsync())
+        {
+            PostgresException e7Trig = await Assert.ThrowsAsync<PostgresException>(async () =>
+            {
+                await using NpgsqlCommand del = new("DELETE FROM edge_staging.portal_upload_buffers WHERE id = @id", su);
+                del.Parameters.AddWithValue("id", Pg17TestFixture.EdgeUploadA1);
+                await del.ExecuteNonQueryAsync();
+            });
+            Assert.Equal("42501", e7Trig.SqlState);
+            Assert.Contains("AH_E7_DELETE_BLOCKED", e7Trig.MessageText, StringComparison.Ordinal);
         }
 
         // Premature E8 delete blocked (42501 — no DELETE grant on E8 for edge_portal_runtime)

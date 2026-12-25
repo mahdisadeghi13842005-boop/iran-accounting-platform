@@ -31,7 +31,7 @@ public static partial class SqlFirstMigrationRunner
         string expectedRole,
         NpgsqlTransaction? tx = null)
     {
-        await using NpgsqlCommand idCmd = new("SELECT pg_catalog.session_user::text, pg_catalog.current_user::text", conn, tx);
+        await using NpgsqlCommand idCmd = new("SELECT session_user::text, current_user::text", conn, tx);
         await using NpgsqlDataReader reader = await idCmd.ExecuteReaderAsync();
         if (!await reader.ReadAsync())
         {

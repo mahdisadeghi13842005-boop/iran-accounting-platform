@@ -570,10 +570,13 @@ public sealed partial class StructuralAuditTests(Pg17TestFixture fx)
 
         // Axis (e): has_sequence_privilege('PUBLIC', ..., 'USAGE') = false for all project sequences
         await using (NpgsqlCommand e = new("""
-            SELECT count(*) FROM pg_class c
-            JOIN pg_namespace n ON n.oid = c.relnamespace
-            WHERE c.relkind = 'S' AND n.nspname = ANY(@schemas)
-              AND has_sequence_privilege('public', c.oid, 'USAGE');
+            SELECT count(*) FROM (
+                SELECT c.oid FROM pg_class c
+                JOIN pg_namespace n ON n.oid = c.relnamespace
+                WHERE c.relkind = 'S' AND n.nspname = ANY(@schemas)
+                OFFSET 0
+            ) seq
+            WHERE has_sequence_privilege('public', seq.oid, 'USAGE');
             """, conn))
         {
             e.Parameters.AddWithValue("schemas", schemas);

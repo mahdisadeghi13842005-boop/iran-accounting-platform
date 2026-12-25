@@ -104,6 +104,10 @@ public sealed class Section4P0Tests(Pg17TestFixture fx)
         await using (NpgsqlTransaction tx = await su.BeginTransactionAsync())
         {
             await InsertBalancedPostedJeAsync(su, tx, je1, Pg17TestFixture.FyA1_1404, Pg17TestFixture.FpA1_1404_01, new DateOnly(2025, 6, 10), 3001, 500m, firstLineId: jl1);
+            await tx.CommitAsync();
+        }
+        await using (NpgsqlTransaction tx = await su.BeginTransactionAsync())
+        {
             await InsertBalancedPostedJeAsync(su, tx, je2, Pg17TestFixture.FyA1_1404, Pg17TestFixture.FpA1_1404_01, new DateOnly(2025, 6, 11), 3002, 500m, firstLineId: jl2);
             await tx.CommitAsync();
         }

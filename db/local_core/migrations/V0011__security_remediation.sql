@@ -1312,7 +1312,6 @@ BEGIN
           AND r.occurred_at + pg_catalog.make_interval(years => COALESCE(c.retention_years, 10)) <= pg_catalog.clock_timestamp()
         ORDER BY r.occurred_at ASC
         LIMIT p_limit
-        FOR UPDATE OF r SKIP LOCKED
     )
     DELETE FROM core.resource_access_logs r
     USING doomed d
